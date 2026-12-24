@@ -60,17 +60,11 @@ export default Plugin.define({
 
     async function row(info: Info): Promise<Row> {
       const sessionID = info.id
-      const [forms, permissions, descendants] = await Promise.all([
+      const [forms, descendants] = await Promise.all([
         ctx.session.form
           .list({ sessionID })
           .then((r) => r.length)
           .catch(() => null),
-        info.location.directory !== ctx.location.directory
-          ? null
-          : ctx.permission
-              .list({ sessionID })
-              .then((r) => r.length)
-              .catch(() => null),
         children(sessionID).catch(() => null),
       ])
       return {
@@ -80,7 +74,7 @@ export default Plugin.define({
         agent: info.agent ?? '',
         outcome: info.outcome ?? null,
         forms,
-        permissions,
+        permissions: null,
         children: descendants,
       }
     }

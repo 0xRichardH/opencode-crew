@@ -200,6 +200,14 @@ try {
   await wait(child.id)
   assert.equal(child.parentID, first)
   async function verify() {
+    for (const sessionID of [a, b]) {
+      const { roots } = await api('rpc/crew/board', { input: { sessionID } })
+      assert.equal(roots[0].permissions, null)
+      const unavailable = await loadPermissions(roots, async () => {
+        throw new Error('Disconnected')
+      })
+      assert.equal(unavailable[0].permissions, null)
+    }
     const rows = await board(a)
     assert.deepEqual(
       rows.map((r) => r.id),

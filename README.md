@@ -21,6 +21,8 @@ The server observes successful nested Code Mode calls to `opencode.session.creat
 
 The board reads the current thread's links, follows native `parentID` relationships, and checks pending forms and permissions. It never searches past conversations to guess ownership. Earlier assignments, missed hooks, and sessions created by other paths stay off the board. Reusing an existing owner keeps its original link. The link survives compaction and server restarts on the same installation. The dashboard cannot reconstruct it if storage is lost.
 
+The board RPC leaves permission counts unknown. Rune reads them from each linked session’s permission endpoint because a folder can contain multiple workspaces. Missing responses stay unknown. Pending requests reflect the live server and can disappear after a restart. Their absence grants no approval.
+
 ## Verify
 
 Run `npm run typecheck` and `npm test` with `opencode` on `PATH`. The test uses a disposable home, two temporary projects, a loopback model fixture, and a private OpenCode server. It restarts only that test server.
