@@ -1,0 +1,7 @@
+id = "crew"
+name = "Crew"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Follow this thread’s assignments and workers"
+capabilities = ["server-rpc"]

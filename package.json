@@ -1,0 +1,20 @@
+{
+  "name": "opencode-crew",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./server.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc -p gui",
+    "test": "node test/system.mjs"
+  },
+  "dependencies": {
+    "@opencode/plugin": "0.0.0-dev-1608"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
