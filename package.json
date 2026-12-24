@@ -20,6 +20,7 @@
   "files": [
     "server.ts",
     "roles.ts",
+    "models.ts",
     "prompts",
     "gui",
     "docs/crew.png"

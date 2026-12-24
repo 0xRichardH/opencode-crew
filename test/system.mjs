@@ -86,13 +86,13 @@ async function stop() {
     await closed
   }
 }
-async function api(path, body) {
+async function api(path, body, directory = home) {
   const response = await fetch(address + '/api/' + path, {
     method: body ? 'POST' : 'GET',
     headers: {
       authorization: `Basic ${Buffer.from('opencode:' + password).toString('base64')}`,
       'content-type': 'application/json',
-      'x-opencode-directory': home,
+      'x-opencode-directory': directory,
     },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(20000),
@@ -144,8 +144,8 @@ async function call(id, marker, name, args) {
   )
   return result.state.content[0].text
 }
-const dispatch = async (id, marker, directory, title, agent = 'crew-coordinator') => {
-  const input = { agent, directory, title, prompt: 'Inspect fixture.' }
+const dispatch = async (id, marker, directory, title, agent = 'crew-coordinator', model) => {
+  const input = { agent, model, directory, title, prompt: 'Inspect fixture.' }
   const text = await call(id, marker, 'execute', {
     code: `return await tools.opencode.session.create(${JSON.stringify(input)})`,
   })
@@ -180,7 +180,7 @@ try {
           env: ['CREW_TEST'],
           package: '@opencode/ai/providers/openai-compatible',
           settings: { baseURL: `http://127.0.0.1:${model.address().port}/v1` },
-          models: { local: {} },
+          models: { local: {}, other: { variants: [{ id: 'high' }, { id: 'low' }] } },
         },
       },
     }),
@@ -202,7 +202,12 @@ try {
     const text = readFileSync(resolve(import.meta.dirname, `../prompts/${name}.md`), 'utf8').trim()
     assert.equal(
       agent.system,
-      text.replace('{{checkin}}', resolve(import.meta.dirname, '../prompts/crew-checkin.md')),
+      text
+        .replace(
+          '{{coordinator}}',
+          'from ~/.agents/subagent-model-routing.md (magpie/codex/gpt-6.3-astra#medium by default)',
+        )
+        .replace('{{checkin}}', resolve(import.meta.dirname, '../prompts/crew-checkin.md')),
     )
   }
   assert.deepEqual(role('crew-lead').model, { providerID: 'magpie', id: 'agy-cli/gemini-4-neon' })
@@ -210,8 +215,80 @@ try {
   const commands = await api('command')
   assert.equal(commands.filter((c) => c.name === 'crew-checkin').length, 1)
   assert.ok(!commands.some((c) => c.name === 'op-checkin'))
+  assert.equal(commands.filter((c) => c.name === 'setup-crew').length, 1)
+  const setupID = await create('Configure Crew', 'reference')
+  const choose = async (text = '') => {
+    await api(`session/${setupID}/command`, { name: 'setup-crew', text })
+    const [form] = await api(`session/${setupID}/form`)
+    assert.ok(form)
+    return form
+  }
+  const reply = async (form, answer) => api(`session/${setupID}/form/${form.id}/reply`, { answer })
+  async function eventually(read) {
+    for (let n = 0; n < 80; n++) {
+      const value = await read()
+      if (value) return value
+      await delay(50)
+    }
+    assert.fail('Timed out waiting for Crew setup')
+  }
+  const nextForm = () => eventually(async () => (await api(`session/${setupID}/form`))[0])
+  const settings = async () => (await api('agent')).filter((a) => a.id.startsWith('crew-'))
+  async function configure(action) {
+    const form = await choose('fixture')
+    assert.ok(form.fields[0].options.some((o) => o.value === 'fixture/other'))
+    await reply(form, { lead: 'fixture/other', coordinator: 'fixture/local' })
+    const variant = await nextForm()
+    assert.ok(variant.fields[0].options.some((o) => o.value === 'fixture/other#high'))
+    assert.ok(!variant.fields[0].options.some((o) => o.value === 'fixture/other#medium'))
+    await reply(variant, { lead: 'fixture/other#high', coordinator: 'fixture/local#low' })
+    const confirmation = await nextForm()
+    assert.match(confirmation.fields[0].description, /fixture\/other#high/)
+    assert.deepEqual((await settings()).find((a) => a.id === 'crew-lead').model, role('crew-lead').model)
+    await reply(confirmation, { action })
+  }
+  const remoteLead = async () => (await api('agent', undefined, other)).find((a) => a.id === 'crew-lead')
+  assert.deepEqual((await eventually(remoteLead)).model, role('crew-lead').model)
+  const missing = await choose('not-an-enabled-model')
+  assert.match(missing.fields[0].title, /No matching/)
+  await reply(missing, { status: 'Close' })
+  await configure('Cancel')
+  await configure('Save')
+  async function verifySetup() {
+    const updated = await eventually(async () => {
+      const roles = await settings()
+      return roles.some((a) => a.model?.variant === 'high') && roles
+    })
+    const main = updated.find((a) => a.id === 'crew-lead')
+    assert.deepEqual(main.model, { providerID: 'fixture', id: 'other', variant: 'high' })
+    assert.ok(main.system.includes('fixture/local#low'))
+    assert.deepEqual(updated.find((a) => a.id === 'crew-coordinator').model, {
+      providerID: 'fixture',
+      id: 'local',
+      variant: 'low',
+    })
+    assert.equal((await api(`session/${setupID}`)).agent, 'reference')
+    assert.deepEqual(await api(`session/${setupID}/message`), [])
+  }
+  await verifySetup()
+  await eventually(async () => (await remoteLead()).model.variant === 'high')
+  console.log('Verified model setup, variants, cancellation, confirmation and agent reload')
   const leadID = await create('Crew planning')
-  const ownerID = await dispatch(leadID, 'independent', other, 'Continuing assignment')
+  const instructions = (await remoteLead()).system
+  const assignmentModel = instructions.match(/Resolve the `crew-coordinator` model as (\S+)/)[1]
+  const ownerID = await dispatch(
+    leadID,
+    'independent',
+    other,
+    'Continuing assignment',
+    'crew-coordinator',
+    assignmentModel,
+  )
+  assert.deepEqual((await api('session/' + ownerID)).model, {
+    providerID: 'fixture',
+    id: 'local',
+    variant: 'low',
+  })
   await call(ownerID, 'report', 'execute', {
     code: `return await tools.opencode.session.prompt({sessionID:${JSON.stringify(leadID)},text:'Owner ready',queue:true})`,
   })
@@ -227,6 +304,8 @@ try {
     assert.equal(messages.find((m) => m.type === 'user').text.trim(), expected)
     const current = await api(`session/${id}`)
     assert.equal(current.agent, agent)
+    if (agent === 'crew-lead')
+      assert.deepEqual(current.model, { providerID: 'fixture', id: 'other', variant: 'high' })
     assert.equal(current.outcome, 'succeeded')
     assert.deepEqual(await api(`session?parentID=${id}`), [])
     assert.deepEqual(await board(id), before)
@@ -245,6 +324,7 @@ try {
     '---\nagent: op-x\nsubagent: false\n---\nOriginal check-in',
   )
   await start()
+  await verifySetup()
   const combined = await api('agent')
   for (const id of ['op-x', 'op-orchestrator']) {
     const agent = combined.find((item) => item.id === id)

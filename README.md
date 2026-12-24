@@ -9,11 +9,21 @@ Use the check-in command for the current workflow to review decisions, evidence,
 | Crew plugin | `crew-lead` | `crew-coordinator` | `/crew-checkin` |
 | Existing dotfiles | `op-x` | `op-orchestrator` | `/op-checkin` |
 
-Crew registers its own agents and command from the bundled [prompts](prompts/). It leaves the original definitions and existing sessions alone. The Crew lead uses `magpie/agy-cli/gemini-4-neon`. The coordinator follows the configured model routing and needs pstack for `poteto-mode`. Both workflows use their own lead and model for check-in. Run the matching command in that lead thread.
+Crew registers its own agents and command from the bundled [prompts](prompts/). It leaves the original definitions and existing sessions alone. By default, the Crew lead uses `magpie/agy-cli/gemini-4-neon`. The coordinator follows the configured model routing and needs pstack for `poteto-mode`. Both workflows use their own lead and model for check-in. Run the matching command in that lead thread.
 
 Crew shows session activity and the outcome of the last run. A successful run can leave work unfinished. A count covers native requests only. Questions in chat still belong to the conversation.
 
 ![Crew in an isolated Rune session with a running assignment, a pending question, and an expanded worker](docs/crew.png)
+
+## Choose Crew models
+
+Run `/setup-crew` in any session. To shorten the list, add part of a provider or model name, for example `/setup-crew magpie`. Current and default choices remain available when enabled.
+
+1. Pick an enabled chat model for each role. Choose **Routing rule** for the coordinator to follow `~/.agents/subagent-model-routing.md`.
+2. Pick a variant for each model. The plain model ID uses its default variant.
+3. Review both choices and select **Save**. Cancel or dismiss the form to leave the settings unchanged.
+
+Crew saves the pair in OpenCode plugin storage across projects. New Crew leads and assignments use these defaults. Existing sessions keep their selected models. Running `/crew-checkin` switches that thread to the configured Crew lead and model. Setup leaves the original dotfile agents alone. Use `/setup-pstack` for worker models.
 
 ## Install locally
 
@@ -38,4 +48,4 @@ Run `npm run typecheck` and `npm test` with `opencode` on `PATH`. The test uses 
 
 ## Uninstall
 
-Finish pending Crew work before removing its agents. Disable **Crew** in Desktop. Remove just the Crew entry from `plugins`. Confirm that `crew` disappears from the plugin list after configuration refresh. This leaves your sessions and other plugins intact. Disabling the plugin does not erase stored ID pairs.
+Finish pending Crew work before removing its agents. Disable **Crew** in Desktop. Remove just the Crew entry from `plugins`. Confirm that `crew` disappears from the plugin list after configuration refresh. This leaves your sessions and other plugins intact. Disabling the plugin does not erase stored ID pairs or model choices.

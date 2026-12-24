@@ -20,7 +20,7 @@ const crew = Rpc.define({
       output: { type: 'object', properties: { roots: { type: 'array' } }, required: ['roots'] },
     },
   },
-  events: {},
+  events: { models: { schema: { type: 'object', properties: {} } } },
 })
 
 type Info = Awaited<ReturnType<Plugin.Context['session']['get']>>
@@ -28,7 +28,6 @@ type Info = Awaited<ReturnType<Plugin.Context['session']['get']>>
 export default Plugin.define({
   id: 'crew',
   async setup(ctx) {
-    await registerRoles(ctx)
     await ctx.tool.hook('execute.after', async (event) => {
       if (
         !pairs.has(event.agent) ||
@@ -86,7 +85,7 @@ export default Plugin.define({
       }
     }
 
-    await ctx.rpc.register(crew, {
+    const registration = await ctx.rpc.register(crew, {
       async board(input) {
         const { sessionID } = input as { sessionID: string }
         if (!/^ses_[a-zA-Z0-9]+$/.test(sessionID)) return { roots: [] }
@@ -116,5 +115,6 @@ export default Plugin.define({
         return { roots }
       },
     })
+    return registerRoles(ctx, () => registration.events.emit('models', {}))
   },
 })
