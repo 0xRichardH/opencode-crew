@@ -3,7 +3,7 @@ import { pendingChecks } from './pending.mjs'
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { chmodSync, readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -14,6 +14,10 @@ const root = mkdtempSync(join(tmpdir(), 'crew-'))
 const config = join(root, 'config/opencode')
 const home = join(root, 'studio')
 const other = join(root, 'library')
+const bin = join(root, 'bin')
+const stubLog = join(root, 'opencode-stub.log')
+const stubFail = join(root, 'opencode-stub-fail')
+const opencode = execFileSync('which', ['opencode'], { encoding: 'utf8' }).trim()
 const pending = new Map()
 const model = createServer(async (req, res) => {
   let body = ''
@@ -71,7 +75,9 @@ model.listen(0, '127.0.0.1')
 await once(model, 'listening')
 const password = crypto.randomUUID()
 const env = {
-  PATH: process.env.PATH,
+  PATH: `${bin}:${process.env.PATH}`,
+  OPENCODE_STUB_LOG: stubLog,
+  OPENCODE_STUB_FAIL: stubFail,
   HOME: root,
   OPENCODE_TEST_HOME: root,
   OPENCODE_DISABLE_MODELS_FETCH: '1',
@@ -107,7 +113,7 @@ async function api(path, body, directory = home) {
   if (text) return JSON.parse(text).data
 }
 async function start() {
-  server = spawn('opencode', ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
+  server = spawn(opencode, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
     cwd: home,
     env,
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -161,6 +167,12 @@ const board = async (sessionID) =>
   loadPermissions((await api('rpc/crew/board', { input: { sessionID } })).roots, (path) => api(path.slice(5)))
 const timeout = setTimeout(() => server?.kill('SIGKILL'), 90000)
 try {
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(
+    join(bin, 'opencode'),
+    '#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$OPENCODE_STUB_LOG"\nif [ -f "$OPENCODE_STUB_FAIL" ]; then\n  printf \'%s\\n\' "stub pstack add failed" >&2\n  exit 1\nfi\n',
+  )
+  chmodSync(join(bin, 'opencode'), 0o755)
   for (const dir of [home, other]) execFileSync('git', ['init', '-q', dir])
   mkdirSync(config + '/agents', { recursive: true })
   writeFileSync(
@@ -239,7 +251,31 @@ try {
   assert.match(setupMessage.text, /Configure the Crew lead and coordinator models/)
   assert.match(setupMessage.text, /Filter: fixture/)
   assert.match(setupMessage.text, /crew_models/)
-  console.log('Verified /setup-crew prompts the agent without opening a model-picker form')
+  assert.equal(readFileSync(stubLog, 'utf8').trim(), 'plugin add github:0xRichardH/opencode-pstack')
+  console.log('Verified /setup-crew adds pstack when absent and prompts the agent without a model-picker form')
+
+  writeFileSync(stubLog, '')
+  writeFileSync(stubFail, '')
+  const failedID = await create('Failed Crew setup', 'reference')
+  let failure
+  try {
+    await api(`session/${failedID}/command`, { name: 'setup-crew', text: 'fixture' })
+  } catch (error) {
+    failure = error
+  }
+  assert.ok(failure, 'Failed pstack add should fail /setup-crew')
+  assert.match(String(failure.message), /Failed to add the pstack plugin/)
+  assert.match(String(failure.message), /stub pstack add failed/)
+  assert.equal(readFileSync(stubLog, 'utf8').trim(), 'plugin add github:0xRichardH/opencode-pstack')
+  const failedMessages = await api(`session/${failedID}/message`)
+  assert.ok(
+    !failedMessages.some(
+      (message) => message.type === 'user' && message.text.includes('Configure the Crew lead and coordinator models'),
+    ),
+  )
+  rmSync(stubFail)
+  writeFileSync(stubLog, '')
+  console.log('Verified /setup-crew stops and surfaces a failed pstack add without model setup')
 
   const cancelID = await create('Cancel Crew setup', 'reference')
   pending.set('Filter: fixture', [
@@ -410,7 +446,35 @@ try {
     `${config}/commands/op-checkin.md`,
     '---\nagent: op-x\nsubagent: false\n---\nOriginal check-in',
   )
+  const pstackFixture = join(root, 'pstack-fixture')
+  mkdirSync(pstackFixture, { recursive: true })
+  writeFileSync(
+    join(pstackFixture, 'package.json'),
+    JSON.stringify({
+      name: 'opencode-pstack',
+      version: '0.15.51',
+      type: 'module',
+      exports: { '.': './index.ts' },
+    }),
+  )
+  writeFileSync(join(pstackFixture, 'index.ts'), "export default { id: 'pstack-fixture', async setup() {} }\n")
+  const currentConfig = JSON.parse(readFileSync(config + '/opencode.json', 'utf8'))
+  writeFileSync(
+    config + '/opencode.json',
+    JSON.stringify({ ...currentConfig, plugins: [...currentConfig.plugins, pstackFixture] }),
+  )
   await start()
+  await eventually(async () =>
+    (await api('plugin')).some((plugin) => plugin.id === 'pstack-fixture' && plugin.state.status === 'active'),
+  )
+  writeFileSync(stubLog, '')
+  const presentID = await create('Crew setup with pstack present', 'reference')
+  await api(`session/${presentID}/command`, { name: 'setup-crew', text: '' })
+  await wait(presentID)
+  assert.equal(readFileSync(stubLog, 'utf8'), '')
+  const presentMessage = (await api(`session/${presentID}/message`)).find((message) => message.type === 'user')
+  assert.match(presentMessage.text, /Configure the Crew lead and coordinator models/)
+  console.log('Verified /setup-crew does not add pstack when already present')
   await verifySetup()
   const combined = await api('agent')
   for (const id of ['op-x', 'op-orchestrator']) {
