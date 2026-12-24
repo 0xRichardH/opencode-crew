@@ -1,11 +1,14 @@
 import { Plugin, Rpc } from '@opencode/plugin'
-import { registerRoles, lead, coordinator } from './roles'
-import type { Row } from './gui/row'
-
-const pairs = new Map([
-  [lead, coordinator],
-  ['op-x', 'op-orchestrator'],
-])
+import { registerRoles } from './roles'
+import {
+  board,
+  dispatchAccept,
+  dispatchHook,
+  dispatchKey,
+  dispatchPrefix,
+  validSessionId,
+  type RawRow,
+} from './wasm'
 
 const crew = Rpc.define({
   id: 'crew',
@@ -29,25 +32,34 @@ export default Plugin.define({
   id: 'crew',
   async setup(ctx) {
     await ctx.tool.hook('execute.after', async (event) => {
-      if (
-        !pairs.has(event.agent) ||
-        event.tool !== 'opencode_session_create' ||
-        event.status !== 'completed' ||
-        !event.codemode
-      )
-        return
-      const output = event.result.output
-      if (
-        !output ||
-        typeof output !== 'object' ||
-        !('sessionID' in output) ||
-        typeof output.sessionID !== 'string'
-      )
-        return
+      const output = 'result' in event ? event.result.output : undefined
+      const outputSessionID =
+        output &&
+        typeof output === 'object' &&
+        'sessionID' in output &&
+        typeof output.sessionID === 'string'
+          ? output.sessionID
+          : null
+      const hook = dispatchHook({
+        agent: event.agent,
+        tool: event.tool,
+        status: event.status,
+        codemode: event.codemode,
+        output_session_id: outputSessionID,
+      })
+      if (!hook.accept || outputSessionID === null) return
       try {
-        const data = await ctx.session.get({ sessionID: output.sessionID })
-        if (data.agent !== pairs.get(event.agent) || data.parentID || data.fork) return
-        await ctx.storage.set(`dispatch/${event.sessionID}/${data.id}`, data.id)
+        const data = await ctx.session.get({ sessionID: outputSessionID })
+        if (
+          !dispatchAccept({
+            agent: event.agent,
+            session_agent: data.agent ?? null,
+            has_parent: Boolean(data.parentID),
+            has_fork: Boolean(data.fork),
+          })
+        )
+          return
+        await ctx.storage.set(dispatchKey(event.sessionID, data.id), data.id)
       } catch (error) {
         console.warn('Crew could not record dispatch', event.id, error)
       }
@@ -64,7 +76,7 @@ export default Plugin.define({
       return Promise.all(result.map(row))
     }
 
-    async function row(info: Info): Promise<Row> {
+    async function row(info: Info): Promise<RawRow> {
       const sessionID = info.id
       const [forms, descendants] = await Promise.all([
         ctx.session.form
@@ -75,44 +87,45 @@ export default Plugin.define({
       ])
       return {
         id: sessionID,
-        title: info.title ?? info.id,
+        available: true,
+        title: info.title ?? null,
         directory: info.location.directory,
-        agent: info.agent ?? '',
+        agent: info.agent ?? null,
         outcome: info.outcome ?? null,
         forms,
-        permissions: null,
         children: descendants,
       }
     }
 
+    const unavailable = (id: string): RawRow => ({
+      id,
+      available: false,
+      title: null,
+      directory: '',
+      agent: null,
+      outcome: null,
+      forms: null,
+      children: null,
+    })
+
     const registration = await ctx.rpc.register(crew, {
       async board(input) {
         const { sessionID } = input as { sessionID: string }
-        if (!/^ses_[a-zA-Z0-9]+$/.test(sessionID)) return { roots: [] }
+        if (!validSessionId(sessionID)) return { roots: [] }
         const ids: string[] = []
         let after: string | undefined
         do {
-          const page = await ctx.storage.scan({ prefix: `dispatch/${sessionID}/`, after })
+          const page = await ctx.storage.scan({ prefix: dispatchPrefix(sessionID), after })
           for (const entry of page.entries) if (typeof entry.value === 'string') ids.push(entry.value)
           after = page.next
         } while (after)
         const roots = await Promise.all(
           ids.map(async (id) => {
             const info = await ctx.session.get({ sessionID: id }).catch(() => null)
-            if (info) return row(info)
-            return {
-              id,
-              title: 'Session unavailable',
-              directory: '',
-              agent: '',
-              outcome: null,
-              forms: null,
-              permissions: null,
-              children: null,
-            }
+            return info ? row(info) : unavailable(id)
           }),
         )
-        return { roots }
+        return board(roots)
       },
     })
     return registerRoles(ctx, () => registration.events.emit('models', {}))

@@ -1,0 +1,17 @@
+Package {
+    name: "crew"
+    version: "0.1.0"
+    ffi: Ffi { symbols: [
+        "crew_config",
+        "crew_choices",
+        "crew_catalog",
+        "crew_validate_models",
+        "crew_coordinator",
+        "crew_valid_session_id",
+        "crew_board",
+        "crew_dispatch_hook",
+        "crew_dispatch_accept",
+        "crew_dispatch_key",
+        "crew_dispatch_prefix",
+    ] }
+}

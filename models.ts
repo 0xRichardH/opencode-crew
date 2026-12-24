@@ -1,41 +1,19 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import type { Plugin } from '@opencode/plugin'
+import { catalog as catalogModels, config, readChoices as readWasmChoices, validateModels } from './wasm'
 
 const key = 'models'
-export const defaults = { lead: 'magpie/agy-cli/gemini-4-neon', coordinator: 'Routing rule' }
+export const defaults = { lead: config.default_lead, coordinator: config.default_coordinator }
 type Choices = { lead: string; coordinator: string }
 const promptPath = fileURLToPath(new URL('./prompts/setup-crew.md', import.meta.url))
 
 export async function readChoices(ctx: Plugin.Context): Promise<Choices> {
-  const value = await ctx.storage.get(key)
-  if (
-    value &&
-    typeof value === 'object' &&
-    'lead' in value &&
-    'coordinator' in value &&
-    typeof value.lead === 'string' &&
-    typeof value.coordinator === 'string'
-  )
-    return { lead: value.lead, coordinator: value.coordinator }
-  return { ...defaults }
+  return readWasmChoices(await ctx.storage.get(key))
 }
 
 async function catalog(ctx: Plugin.Context) {
-  const models = new Map<string, string[]>()
-  for (const model of (await ctx.model.list()).data) {
-    if (!model.enabled || (model.type ?? 'chat') !== 'chat') continue
-    const id = `${model.providerID}/${model.id}`
-    models.set(id, [id, ...model.variants.map((v) => `${id}#${v.id}`)])
-  }
-  return models
-}
-
-function listCatalog(models: Map<string, string[]>) {
-  return [...models].map(([model, refs]) => ({
-    model,
-    variants: refs.slice(1).map((ref) => ref.slice(model.length + 1)),
-  }))
+  return catalogModels((await ctx.model.list()).data)
 }
 
 export async function registerSetup(
@@ -79,14 +57,18 @@ export async function registerSetup(
         }
         if (value.lead === undefined && value.coordinator === undefined) {
           const [current, models] = await Promise.all([readChoices(ctx), catalog(ctx)])
-          return { content: JSON.stringify({ current, defaults, models: listCatalog(models) }) }
+          return { content: JSON.stringify({ current, defaults, models }) }
         }
-        if (typeof value.lead !== 'string' || typeof value.coordinator !== 'string')
-          return {
-            content: JSON.stringify({
-              error: 'Provide both lead and coordinator to save, or omit both to read.',
-            }),
-          }
+        if (typeof value.lead !== 'string' || typeof value.coordinator !== 'string') {
+          const result = validateModels({
+            lead: typeof value.lead === 'string' ? value.lead : null,
+            coordinator: typeof value.coordinator === 'string' ? value.coordinator : null,
+            expected: null,
+            current: defaults,
+            models: [],
+          })
+          return { content: JSON.stringify({ error: result.error }) }
+        }
         let expected: Choices | undefined
         if (value.expected !== undefined) {
           const valueExpected = value.expected
@@ -108,32 +90,32 @@ export async function registerSetup(
             coordinator: valueExpected.coordinator,
           }
         }
-        const [fresh, latest] = await Promise.all([catalog(ctx), readChoices(ctx)])
-        const valid = (id: string) => Boolean(fresh.get(id.split('#')[0])?.includes(id))
-        if (!valid(value.lead))
+        const [models, latest] = await Promise.all([ctx.model.list(), readChoices(ctx)])
+        const result = validateModels({
+          lead: value.lead,
+          coordinator: value.coordinator,
+          expected: expected ?? null,
+          current: latest,
+          models: models.data,
+        })
+        if (!result.ok)
           return {
             content: JSON.stringify({
-              error: `Invalid Crew lead model ${JSON.stringify(value.lead)}. Choose an enabled chat model or model#variant from crew_models.`,
+              error: result.error,
             }),
           }
-        if (value.coordinator !== defaults.coordinator && !valid(value.coordinator))
+        if (result.lead === null || result.coordinator === null)
           return {
             content: JSON.stringify({
-              error: `Invalid Crew coordinator ${JSON.stringify(value.coordinator)}. Choose ${JSON.stringify(defaults.coordinator)} or an enabled chat model or model#variant from crew_models.`,
+              error: 'Provide both lead and coordinator to save, or omit both to read.',
             }),
           }
-        if (expected && (expected.lead !== latest.lead || expected.coordinator !== latest.coordinator))
-          return {
-            content: JSON.stringify({
-              error: 'Models or settings changed. Run /setup-crew again.',
-            }),
-          }
-        await ctx.storage.set(key, { lead: value.lead, coordinator: value.coordinator })
+        await ctx.storage.set(key, { lead: result.lead, coordinator: result.coordinator })
         await reload()
         await notify()
         return {
           content: JSON.stringify({
-            saved: { lead: value.lead, coordinator: value.coordinator },
+            saved: { lead: result.lead, coordinator: result.coordinator },
           }),
         }
       },

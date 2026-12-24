@@ -1,0 +1,473 @@
+namespace crew
+
+@derive(std.Json)
+pub struct Choices {
+    lead: str
+    coordinator: str
+}
+
+@derive(std.Json)
+pub struct Defaults {
+    lead: str
+    coordinator: str
+}
+
+@derive(std.Json)
+pub struct Pair {
+    lead: str
+    owner: str
+}
+
+@derive(std.Json)
+pub struct Config {
+    lead: str
+    coordinator: str
+    checkin: str
+    default_lead: str
+    default_coordinator: str
+    pairs: Vec<Pair>
+}
+
+@derive(std.Json)
+pub struct Variant {
+    id: str
+}
+
+@derive(std.Json)
+pub struct ModelInfo {
+    providerID: str
+    id: str
+    enabled: bool
+    type: Option<str>
+    variants: Vec<Variant>
+}
+
+@derive(std.Json)
+pub struct CatalogEntry {
+    model: str
+    variants: Vec<str>
+}
+
+@derive(std.Json)
+pub struct SaveInput {
+    lead: Option<str>
+    coordinator: Option<str>
+    expected: Option<Choices>
+    current: Choices
+    models: Vec<ModelInfo>
+}
+
+@derive(std.Json)
+pub struct SaveResult {
+    ok: bool
+    error: Option<str>
+    lead: Option<str>
+    coordinator: Option<str>
+}
+
+@derive(std.Json)
+pub struct CoordinatorChoice {
+    explicit: bool
+    source: str
+}
+
+@derive(std.Json)
+pub struct RawNode {
+    id: str
+    available: bool
+    title: Option<str>
+    directory: str
+    agent: Option<str>
+    outcome: Option<str>
+    forms: Option<u64>
+    children: Option<Vec<RawNode>>
+}
+
+@derive(std.Json)
+pub struct Row {
+    id: str
+    title: str
+    directory: str
+    agent: str
+    outcome: Option<str>
+    forms: Option<u64>
+    permissions: Option<u64>
+    children: Option<Vec<Row>>
+}
+
+@derive(std.Json)
+pub struct BoardInput {
+    roots: Vec<RawNode>
+}
+
+@derive(std.Json)
+pub struct BoardOutput {
+    roots: Vec<Row>
+}
+
+@derive(std.Json)
+pub struct HookInput {
+    agent: str
+    tool: str
+    status: str
+    codemode: bool
+    output_session_id: Option<str>
+}
+
+@derive(std.Json)
+pub struct HookOutput {
+    accept: bool
+    owner: str
+}
+
+@derive(std.Json)
+pub struct AcceptInput {
+    agent: str
+    session_agent: Option<str>
+    has_parent: bool
+    has_fork: bool
+}
+
+@derive(std.Json)
+pub struct DispatchKeyInput {
+    lead: str
+    owner: str
+}
+
+@derive(std.Json)
+pub struct DispatchPrefixInput {
+    lead: str
+}
+
+priv fn default_lead() -> str {
+    "magpie/agy-cli/gemini-4-neon"
+}
+
+priv fn default_coordinator() -> str {
+    "Routing rule"
+}
+
+priv fn lead_id() -> str {
+    "crew-lead"
+}
+
+priv fn coordinator_id() -> str {
+    "crew-coordinator"
+}
+
+priv fn checkin_id() -> str {
+    "crew-checkin"
+}
+
+priv fn defaults() -> Defaults {
+    Defaults { lead: default_lead(), coordinator: default_coordinator() }
+}
+
+priv fn pairs() -> Vec<Pair> {
+    [
+        Pair { lead: "crew-lead", owner: "crew-coordinator" },
+        Pair { lead: "op-x", owner: "op-orchestrator" },
+    ]
+}
+
+priv fn config() -> Config {
+    Config {
+        lead: lead_id()
+        coordinator: coordinator_id()
+        checkin: checkin_id()
+        default_lead: default_lead()
+        default_coordinator: default_coordinator()
+        pairs: pairs()
+    }
+}
+
+priv fn choices_from_bytes(input: [u8]) -> Choices {
+    try { std.json.decode_bytes<Choices>(input)? } catch { std.json.Bad { .. } =>
+        Choices { lead: default_lead(), coordinator: default_coordinator() }
+    }
+}
+
+priv fn quote(value: str) -> str {
+    std.json.encode(value)
+}
+
+priv fn model_ref(info: ModelInfo) -> str {
+    "${info.providerID}/${info.id}"
+}
+
+priv fn is_chat_enabled(info: ModelInfo) -> bool {
+    if !info.enabled { return false }
+    match info.type {
+        .Some(value) => value == "chat",
+        .None => true,
+    }
+}
+
+priv fn catalog(models: [ModelInfo]) -> Vec<CatalogEntry> {
+    let entries: Vec<CatalogEntry> = []
+    for info in models {
+        if is_chat_enabled(info) {
+            let variants: Vec<str> = []
+            for variant in info.variants {
+                variants.push(variant.id.clone())
+            }
+            entries.push(CatalogEntry { model: model_ref(info), variants })
+        }
+    }
+    entries
+}
+
+priv fn valid_ref(models: [ModelInfo], candidate: str) -> bool {
+    for info in models {
+        if is_chat_enabled(info) {
+            let base = model_ref(info)
+            if candidate == base { return true }
+            for variant in info.variants {
+                if candidate == "${base}#${variant.id}" { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn fail_result(error: str) -> SaveResult {
+    SaveResult { ok: false, error: .Some(error.clone()), lead: .None, coordinator: .None }
+}
+
+priv fn validate_save(input: SaveInput) -> SaveResult {
+    let lead = match input.lead {
+        .Some(value) => value,
+        .None => return fail_result("Provide both lead and coordinator to save, or omit both to read."),
+    }
+    let coordinator = match input.coordinator {
+        .Some(value) => value,
+        .None => return fail_result("Provide both lead and coordinator to save, or omit both to read."),
+    }
+    if !valid_ref(input.models, lead) {
+        return fail_result("Invalid Crew lead model ${quote(lead)}. Choose an enabled chat model or model#variant from crew_models.")
+    }
+    if coordinator != default_coordinator() && !valid_ref(input.models, coordinator) {
+        return fail_result("Invalid Crew coordinator ${quote(coordinator)}. Choose ${quote(default_coordinator())} or an enabled chat model or model#variant from crew_models.")
+    }
+    if input.expected is .Some(expected) {
+        if expected.lead != input.current.lead || expected.coordinator != input.current.coordinator {
+            return fail_result("Models or settings changed. Run /setup-crew again.")
+        }
+    }
+    SaveResult {
+        ok: true
+        error: .None
+        lead: .Some(lead.clone())
+        coordinator: .Some(coordinator.clone())
+    }
+}
+
+priv fn coordinator_choice(coordinator: str) -> CoordinatorChoice {
+    if coordinator == default_coordinator() {
+        CoordinatorChoice {
+            explicit: false
+            source: "from ~/.agents/subagent-model-routing.md (magpie/codex/gpt-6.3-astra#medium by default)"
+        }
+    } else {
+        CoordinatorChoice { explicit: true, source: "as ${coordinator}" }
+    }
+}
+
+priv fn valid_session_id(input: [u8]) -> bool {
+    if input.len() <= 4 { return false }
+    if input[0] != 115 || input[1] != 101 || input[2] != 115 || input[3] != 95 { return false }
+    let i: u64 = 4
+    while i < input.len() {
+        let b = input[i]
+        let digit = b >= 48 && b <= 57
+        let upper = b >= 65 && b <= 90
+        let lower = b >= 97 && b <= 122
+        if !(digit || upper || lower) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn pair_owner(agent: str) -> Option<str> {
+    for pair in pairs() {
+        if pair.lead == agent { return .Some(pair.owner.clone()) }
+    }
+    .None
+}
+
+priv fn dispatch_hook(input: HookInput) -> HookOutput {
+    let owner = pair_owner(input.agent)
+    if owner is .None {
+        return HookOutput { accept: false, owner: "" }
+    }
+    let expected = owner ?? ""
+    let accept =
+        input.tool == "opencode_session_create" &&
+        input.status == "completed" &&
+        input.codemode &&
+        input.output_session_id.is_some()
+    HookOutput { accept, owner: expected }
+}
+
+priv fn dispatch_accept(input: AcceptInput) -> bool {
+    if input.has_parent || input.has_fork { return false }
+    let owner = pair_owner(input.agent)
+    if owner is .None { return false }
+    let expected = owner ?? ""
+    match input.session_agent {
+        .Some(value) => value == expected,
+        .None => false,
+    }
+}
+
+priv fn dispatch_key(input: DispatchKeyInput) -> str {
+    if input.lead.is_empty() { return "" }
+    "dispatch/${input.lead}/${input.owner}"
+}
+
+priv fn dispatch_prefix(input: DispatchPrefixInput) -> str {
+    if input.lead.is_empty() { return "" }
+    "dispatch/${input.lead}/"
+}
+
+priv fn normalize_row(node: RawNode) -> Row {
+    if !node.available {
+        return Row {
+            id: node.id.clone()
+            title: "Session unavailable"
+            directory: ""
+            agent: ""
+            outcome: .None
+            forms: .None
+            permissions: .None
+            children: .None
+        }
+    }
+    let children: Option<Vec<Row>> = if node.children is .Some(items) {
+        let out: Vec<Row> = []
+        for item in items { out.push(normalize_row(item)) }
+        .Some(out)
+    } else {
+        .None
+    }
+    Row {
+        id: node.id.clone()
+        title: match node.title {
+            .Some(value) => value.clone(),
+            .None => node.id.clone(),
+        }
+        directory: node.directory.clone()
+        agent: match node.agent {
+            .Some(value) => value.clone(),
+            .None => "",
+        }
+        outcome: match node.outcome {
+            .Some(value) => .Some(value.clone()),
+            .None => .None,
+        }
+        forms: node.forms
+        permissions: .None
+        children
+    }
+}
+
+priv fn board(input: BoardInput) -> BoardOutput {
+    let roots: Vec<Row> = []
+    for node in input.roots { roots.push(normalize_row(node)) }
+    BoardOutput { roots }
+}
+
+priv fn write_out(mut out: [u8], text: str) -> u64 {
+    if out.len() < text.len() { return u64.MAX }
+    let i: u64 = 0
+    while i < text.len() {
+        out[i] = text.byte(i)
+        i += 1
+    }
+    text.len()
+}
+
+@export("crew_config")
+pub fn crew_config(mut out: [u8]) -> u64 {
+    write_out(mut out, std.json.encode(config()))
+}
+
+@export("crew_choices")
+pub fn crew_choices(input: [u8], mut out: [u8]) -> u64 {
+    write_out(mut out, std.json.encode(choices_from_bytes(input)))
+}
+
+@export("crew_catalog")
+pub fn crew_catalog(input: [u8], mut out: [u8]) -> u64 {
+    let models = try { std.json.decode_bytes<Vec<ModelInfo>>(input)? } catch { std.json.Bad { .. } => [] }
+    write_out(mut out, std.json.encode(catalog(models)))
+}
+
+@export("crew_validate_models")
+pub fn crew_validate_models(input: [u8], mut out: [u8]) -> u64 {
+    let fallback = SaveInput {
+        lead: .None
+        coordinator: .None
+        expected: .None
+        current: Choices { lead: default_lead(), coordinator: default_coordinator() }
+        models: []
+    }
+    let value = try { std.json.decode_bytes<SaveInput>(input)? } catch { std.json.Bad { .. } => fallback }
+    write_out(mut out, std.json.encode(validate_save(value)))
+}
+
+@export("crew_coordinator")
+pub fn crew_coordinator(input: [u8], mut out: [u8]) -> u64 {
+    let value = std.text.from_utf8_lossy(input)
+    write_out(mut out, std.json.encode(coordinator_choice(value)))
+}
+
+@export("crew_valid_session_id")
+pub fn crew_valid_session_id(input: [u8]) -> i32 {
+    if valid_session_id(input) { 1 } else { 0 }
+}
+
+@export("crew_board")
+pub fn crew_board(input: [u8], mut out: [u8]) -> u64 {
+    let value = try { std.json.decode_bytes<BoardInput>(input)? } catch { std.json.Bad { .. } => BoardInput { roots: [] } }
+    write_out(mut out, std.json.encode(board(value)))
+}
+
+@export("crew_dispatch_hook")
+pub fn crew_dispatch_hook(input: [u8], mut out: [u8]) -> u64 {
+    let fallback = HookInput {
+        agent: ""
+        tool: ""
+        status: ""
+        codemode: false
+        output_session_id: .None
+    }
+    let value = try { std.json.decode_bytes<HookInput>(input)? } catch { std.json.Bad { .. } => fallback }
+    write_out(mut out, std.json.encode(dispatch_hook(value)))
+}
+
+@export("crew_dispatch_accept")
+pub fn crew_dispatch_accept(input: [u8]) -> i32 {
+    let fallback = AcceptInput {
+        agent: ""
+        session_agent: .None
+        has_parent: true
+        has_fork: true
+    }
+    let value = try { std.json.decode_bytes<AcceptInput>(input)? } catch { std.json.Bad { .. } => fallback }
+    if dispatch_accept(value) { 1 } else { 0 }
+}
+
+@export("crew_dispatch_key")
+pub fn crew_dispatch_key(input: [u8], mut out: [u8]) -> u64 {
+    let fallback = DispatchKeyInput { lead: "", owner: "" }
+    let value = try { std.json.decode_bytes<DispatchKeyInput>(input)? } catch { std.json.Bad { .. } => fallback }
+    write_out(mut out, dispatch_key(value))
+}
+
+@export("crew_dispatch_prefix")
+pub fn crew_dispatch_prefix(input: [u8], mut out: [u8]) -> u64 {
+    let fallback = DispatchPrefixInput { lead: "" }
+    let value = try { std.json.decode_bytes<DispatchPrefixInput>(input)? } catch { std.json.Bad { .. } => fallback }
+    write_out(mut out, dispatch_prefix(value))
+}

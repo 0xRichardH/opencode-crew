@@ -40,6 +40,8 @@ The board RPC leaves permission counts unknown. Rune reads them from each linked
 
 ## Verify
 
+Crew's pure server logic lives in `blood/` and compiles to `wasm/crew.wasm`. Rebuild it with `npm run build:wasm`. Run `blood test`, `blood check`, and `blood lint` in `blood/`. The TypeScript host calls the WASM exports; the Psychoscript GUI components stay in TypeScript.
+
 Run `npm run typecheck` and `npm test` with `opencode` on `PATH`. The test uses a disposable home, two temporary projects, a loopback model fixture, and a private OpenCode server. It restarts only that test server.
 
 ## Uninstall

@@ -1,11 +1,12 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { Model, type Plugin } from '@opencode/plugin'
-import { defaults, readChoices, registerSetup } from './models'
+import { readChoices, registerSetup } from './models'
+import { config, coordinatorChoice } from './wasm'
 
-export const lead = 'crew-lead'
-export const coordinator = 'crew-coordinator'
-const checkin = 'crew-checkin'
+export const lead = config.lead
+export const coordinator = config.coordinator
+const checkin = config.checkin
 const promptPath = (id: string) => fileURLToPath(new URL(`./prompts/${id}.md`, import.meta.url))
 const promptText = async (id: string) => (await readFile(promptPath(id), 'utf8')).trim()
 
@@ -14,21 +15,17 @@ export async function registerRoles(ctx: Plugin.Context, notify: () => Promise<v
   const system = main.replace('{{checkin}}', promptPath(checkin))
   let choices = await readChoices(ctx)
   await ctx.agent.transform((editor) => {
+    const choice = coordinatorChoice(choices.coordinator)
     editor.update(lead, (agent) => {
       agent.mode = 'primary'
-      agent.system = system.replace(
-        '{{coordinator}}',
-        choices.coordinator === defaults.coordinator
-          ? 'from ~/.agents/subagent-model-routing.md (magpie/codex/gpt-6.3-astra#medium by default)'
-          : 'as ' + choices.coordinator,
-      )
+      agent.system = system.replace('{{coordinator}}', choice.source)
       agent.description = 'Discuss decisions and route work to Crew coordinators'
       agent.model = Model.Ref.parse(choices.lead)
     })
     editor.update(coordinator, (agent) => {
       agent.mode = 'primary'
       agent.system = owner
-      if (choices.coordinator !== defaults.coordinator) agent.model = Model.Ref.parse(choices.coordinator)
+      if (choice.explicit) agent.model = Model.Ref.parse(choices.coordinator)
       agent.description = 'Deliver and verify one OpenCode task, coordinating workers as needed'
     })
   })

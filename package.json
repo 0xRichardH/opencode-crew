@@ -9,7 +9,8 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit && tsc -p gui",
-    "test": "node test/system.mjs"
+    "test": "node test/system.mjs",
+    "build:wasm": "cd blood && blood build crew --target wasm32-unknown-unknown --emit cdylib -o ../wasm/crew.wasm"
   },
   "dependencies": {
     "@opencode/plugin": "0.0.0-dev-1608"
@@ -21,6 +22,9 @@
     "server.ts",
     "roles.ts",
     "models.ts",
+    "wasm.ts",
+    "blood",
+    "wasm",
     "prompts",
     "gui",
     "docs/crew.png"
