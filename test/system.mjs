@@ -1,5 +1,6 @@
 import { loadPermissions } from '../gui/row.ts'
 import { pendingChecks } from './pending.mjs'
+import { panelChecks } from './panel.mjs'
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -167,6 +168,7 @@ const board = async (sessionID) =>
   loadPermissions((await api('rpc/crew/board', { input: { sessionID } })).roots, (path) => api(path.slice(5)))
 const timeout = setTimeout(() => server?.kill('SIGKILL'), 90000)
 try {
+  panelChecks()
   mkdirSync(bin, { recursive: true })
   writeFileSync(
     join(bin, 'opencode'),

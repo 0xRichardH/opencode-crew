@@ -2,6 +2,7 @@ import plugin from '@opencode/plugin'
 import ui from '@opencode/ui'
 import { rows } from './rows'
 import { loadPermissions, type Row } from './row'
+import { openCrewPanel } from './panel'
 
 type Activity = Record<string, unknown>
 type Board = { roots: Row[] }
@@ -12,8 +13,10 @@ export default plugin.defineWindow((ctx) => {
   const sessions = ctx.GetService('Sessions')
   const tabs = ctx.GetService('Tabs')
   const server = ctx.GetService('Server')
+  const store = ctx.GetService('Store')
   const changed = ctx.CreateSignal<[]>()
   const collapsed = new Set<string>()
+  const dismissed = store.SessionValue<boolean>('panel-dismissed', false)
   let current = ''
   let snapshot: Snapshot | undefined
   let failed = false
@@ -79,6 +82,17 @@ export default plugin.defineWindow((ctx) => {
     if (id) task.defer(refresh)
   }
 
+  function autoOpen() {
+    const session = sessions.Routed()
+    if (!session) return
+    openCrewPanel(
+      session,
+      (id) => dismissed.Get(id),
+      layout.PanelState('board', session.id),
+      (id) => layout.OpenPanel('board', { sessionId: id }),
+    )
+  }
+
   for (const prefix of [
     'session.created',
     'session.execution.',
@@ -98,7 +112,11 @@ export default plugin.defineWindow((ctx) => {
     failed = true
     changed.Fire()
   })
-  sessions.RoutedChanged.Connect(() => select(''))
+  sessions.RoutedChanged.Connect(() => {
+    select('')
+    autoOpen()
+  })
+  sessions.Changed.Connect(autoOpen)
   ctx.AddCommand({
     id: 'open',
     title: 'Toggle Crew',
@@ -113,6 +131,7 @@ export default plugin.defineWindow((ctx) => {
     width: 380,
     onFocus: (props) => select(props.sessionId),
     onClose: (props) => {
+      dismissed.Set(props.sessionId, true)
       if (props.sessionId === current) select('')
     },
     render: (_view, props) => {
@@ -171,4 +190,5 @@ export default plugin.defineWindow((ctx) => {
       ])
     },
   })
+  task.defer(autoOpen)
 })
