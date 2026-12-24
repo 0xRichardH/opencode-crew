@@ -1,5 +1,11 @@
 import { Plugin, Rpc } from '@opencode/plugin'
+import { registerRoles, lead, coordinator } from './roles'
 import type { Row } from './gui/row'
+
+const pairs = new Map([
+  [lead, coordinator],
+  ['op-x', 'op-orchestrator'],
+])
 
 const crew = Rpc.define({
   id: 'crew',
@@ -22,9 +28,10 @@ type Info = Awaited<ReturnType<Plugin.Context['session']['get']>>
 export default Plugin.define({
   id: 'crew',
   async setup(ctx) {
+    await registerRoles(ctx)
     await ctx.tool.hook('execute.after', async (event) => {
       if (
-        event.agent !== 'op-x' ||
+        !pairs.has(event.agent) ||
         event.tool !== 'opencode_session_create' ||
         event.status !== 'completed' ||
         !event.codemode
@@ -40,7 +47,7 @@ export default Plugin.define({
         return
       try {
         const data = await ctx.session.get({ sessionID: output.sessionID })
-        if (data.agent !== 'op-orchestrator' || data.parentID || data.fork) return
+        if (data.agent !== pairs.get(event.agent) || data.parentID || data.fork) return
         await ctx.storage.set(`dispatch/${event.sessionID}/${data.id}`, data.id)
       } catch (error) {
         console.warn('Crew could not record dispatch', event.id, error)

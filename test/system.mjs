@@ -3,7 +3,7 @@ import { pendingChecks } from './pending.mjs'
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -121,7 +121,7 @@ async function start() {
   }
   assert.fail('Crew did not activate')
 }
-const create = async (title, agent = 'op-x') =>
+const create = async (title, agent = 'crew-lead') =>
   (
     await api('session', {
       title,
@@ -144,8 +144,8 @@ async function call(id, marker, name, args) {
   )
   return result.state.content[0].text
 }
-const dispatch = async (id, marker, directory, title) => {
-  const input = { agent: 'op-orchestrator', directory, title, prompt: 'Inspect fixture.' }
+const dispatch = async (id, marker, directory, title, agent = 'crew-coordinator') => {
+  const input = { agent, directory, title, prompt: 'Inspect fixture.' }
   const text = await call(id, marker, 'execute', {
     code: `return await tools.opencode.session.create(${JSON.stringify(input)})`,
   })
@@ -159,17 +159,23 @@ const timeout = setTimeout(() => server?.kill('SIGKILL'), 90000)
 try {
   for (const dir of [home, other]) execFileSync('git', ['init', '-q', dir])
   mkdirSync(config + '/agents', { recursive: true })
-  for (const id of ['op-x', 'op-orchestrator'])
-    writeFileSync(
-      `${config}/agents/${id}.md`,
-      '---\nmode: primary\ndescription: Fixture\n---\nLocal test only.',
-    )
+  writeFileSync(
+    `${config}/agents/reference.md`,
+    '---\nmode: primary\ndescription: Fixture\n---\nLocal test only.',
+  )
   writeFileSync(
     config + '/opencode.json',
     JSON.stringify({
       plugins: [resolve(import.meta.dirname, '..')],
       model: 'fixture/local',
+      permissions: [{ action: 'read', resource: 'private.txt', effect: 'deny' }],
       providers: {
+        magpie: {
+          env: ['CREW_TEST'],
+          package: '@opencode/ai/providers/openai-compatible',
+          settings: { baseURL: `http://127.0.0.1:${model.address().port}/v1` },
+          models: { 'agy-cli/gemini-4-neon': {} },
+        },
         fixture: {
           env: ['CREW_TEST'],
           package: '@opencode/ai/providers/openai-compatible',
@@ -180,10 +186,93 @@ try {
     }),
   )
   await start()
+  const agents = await api('agent')
+  const role = (id) => agents.find((agent) => agent.id === id)
+  for (const [name, legacy] of [
+    ['crew-lead', 'op-x'],
+    ['crew-coordinator', 'op-orchestrator'],
+  ]) {
+    const agent = role(name)
+    assert.ok(agent, `${name} missing`)
+    assert.equal(agent.mode, 'primary')
+    assert.equal(agent.hidden, false)
+    assert.equal(role(legacy), undefined)
+    assert.deepEqual(agent.permissions, role('reference').permissions)
+
+    const text = readFileSync(resolve(import.meta.dirname, `../prompts/${name}.md`), 'utf8').trim()
+    assert.equal(
+      agent.system,
+      text.replace('{{checkin}}', resolve(import.meta.dirname, '../prompts/crew-checkin.md')),
+    )
+  }
+  assert.deepEqual(role('crew-lead').model, { providerID: 'magpie', id: 'agy-cli/gemini-4-neon' })
+  assert.equal(role('crew-coordinator').model, undefined)
+  const commands = await api('command')
+  assert.equal(commands.filter((c) => c.name === 'crew-checkin').length, 1)
+  assert.ok(!commands.some((c) => c.name === 'op-checkin'))
+  const leadID = await create('Crew planning')
+  const ownerID = await dispatch(leadID, 'independent', other, 'Continuing assignment')
+  await call(ownerID, 'report', 'execute', {
+    code: `return await tools.opencode.session.prompt({sessionID:${JSON.stringify(leadID)},text:'Owner ready',queue:true})`,
+  })
+  await wait(leadID)
+  const callback = (await api(`session/${leadID}/message`)).find((m) => m.text === 'Owner ready')
+  assert.equal(callback.metadata.sessionOrigin.sessionID, ownerID)
+  const checkin = readFileSync(resolve(import.meta.dirname, '../prompts/crew-checkin.md'), 'utf8').trim()
+  async function checkIn(id, name, expected, agent) {
+    const before = await board(id)
+    await api(`session/${id}/command`, { name, text: '' })
+    await wait(id)
+    const messages = await api(`session/${id}/message`)
+    assert.equal(messages.find((m) => m.type === 'user').text.trim(), expected)
+    const current = await api(`session/${id}`)
+    assert.equal(current.agent, agent)
+    assert.equal(current.outcome, 'succeeded')
+    assert.deepEqual(await api(`session?parentID=${id}`), [])
+    assert.deepEqual(await board(id), before)
+  }
+  await checkIn(leadID, 'crew-checkin', checkin, 'crew-lead')
+  console.log('Verified standalone plugin roles, permissions, callback and in-thread check-in')
+  await stop()
+  for (const id of ['op-x', 'op-orchestrator'])
+    writeFileSync(
+      `${config}/agents/${id}.md`,
+      `---\nmode: primary\ndescription: Original ${id}\n---\nOriginal ${id}`,
+    )
+  mkdirSync(config + '/commands')
+  writeFileSync(
+    `${config}/commands/op-checkin.md`,
+    '---\nagent: op-x\nsubagent: false\n---\nOriginal check-in',
+  )
+  await start()
+  const combined = await api('agent')
+  for (const id of ['op-x', 'op-orchestrator']) {
+    const agent = combined.find((item) => item.id === id)
+    assert.equal(agent.system.trim(), `Original ${id}`)
+    assert.equal(agent.hidden, false)
+  }
+  const original = await create('Original planning', 'op-x')
+  const originalOwner = await dispatch(original, 'original', home, 'Continuing assignment', 'op-orchestrator')
+  await dispatch(original, 'wrongCoordinator', home, 'Continuing assignment')
+  await dispatch(leadID, 'wrongOwner', home, 'Continuing assignment', 'op-orchestrator')
+  await checkIn(original, 'op-checkin', 'Original check-in', 'op-x')
+  await checkIn(leadID, 'crew-checkin', checkin, 'crew-lead')
+  async function verifyPairs() {
+    assert.deepEqual(
+      (await board(original)).map((row) => row.id),
+      [originalOwner],
+    )
+    assert.deepEqual(
+      (await board(leadID)).map((row) => row.id),
+      [ownerID],
+    )
+  }
+  await verifyPairs()
+  console.log('Verified independent command bodies, owner pairs and cross-pair decoys')
   const title = 'Review the release notes'
   const a = await create('Studio planning')
   const b = await create('Other planning')
-  const decoy = await create(title, 'op-orchestrator')
+  const decoy = await create(title, 'crew-coordinator')
   const first = await dispatch(a, 'notes', other, title)
   assert.equal((await api('session/' + first)).parentID, undefined)
   const stray = await dispatch(decoy, 'stray', home, title)
@@ -240,6 +329,7 @@ try {
   await stop()
   await start()
   await verify()
+  await verifyPairs()
   console.log('Verified restart')
   const nested = await api('session', { parentID: child.id, title: 'Nested worker' })
   for (let i = 0; i < 51; i++) await api('session', { parentID: first, title: 'Another worker' })

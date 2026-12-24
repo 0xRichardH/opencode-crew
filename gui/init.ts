@@ -133,9 +133,9 @@ export default plugin.defineWindow((ctx) => {
         ? 'Crew could not reach the board. Check the plugin and retry.'
         : !data
           ? 'Reading assignments…'
-          : session.agent === 'op-x'
-            ? 'New assignments from this thread will appear here.'
-            : 'Open the main op-x thread to see its assignments.'
+          : session.agent === 'crew-lead' || session.agent === 'op-x'
+            ? 'No dispatches recorded yet. Crew tracks new assignments from this thread after installation. Reusing an older session does not add it.'
+            : 'Open the lead thread that dispatched the work.'
       return ui.col({ w: 'full', h: 'full' }, [
         ui.row({ px: 14, py: 12, gap: 8, align: 'center' }, [
           ui.col({ grow: 1, shrink: true, gap: 3 }, [

@@ -1,8 +1,17 @@
 # Crew
 
-Open `/crew` in a main `op-x` thread in OpenCode Desktop. The **Crew** panel lists assignments that thread dispatched while the plugin was active. Use the arrows to expand workers. Open a session to review its requests or inspect its work. The refresh button reads the latest state.
+Open `/crew` in a lead thread in OpenCode Desktop. The **Crew** panel lists assignments that thread dispatched while the plugin was active. Use the arrows to expand workers. Open a session to review its requests or inspect its work. The refresh button reads the latest state.
 
-Crew leaves `op-x`, `op-orchestrator`, `/op-checkin`, and pstack unchanged. Use `/op-checkin` for decisions, evidence, and task completion. Crew shows session activity and the outcome of the last run. A successful run can leave work unfinished. A count covers native requests only. Questions in chat still belong to the conversation.
+Use the check-in command for the current workflow to review decisions, evidence, and task completion.
+
+| Workflow | Lead | Assignment owner | Check-in |
+| --- | --- | --- | --- |
+| Crew plugin | `crew-lead` | `crew-coordinator` | `/crew-checkin` |
+| Existing dotfiles | `op-x` | `op-orchestrator` | `/op-checkin` |
+
+Crew registers its own agents and command from the bundled [prompts](prompts/). It leaves the original definitions and existing sessions alone. The Crew lead uses `magpie/agy-cli/gemini-4-neon`. The coordinator follows the configured model routing and needs pstack for `poteto-mode`. Both workflows use their own lead and model for check-in. Run the matching command in that lead thread.
+
+Crew shows session activity and the outcome of the last run. A successful run can leave work unfinished. A count covers native requests only. Questions in chat still belong to the conversation.
 
 ![Crew in an isolated Rune session with a running assignment, a pending question, and an expanded worker](docs/crew.png)
 
@@ -13,11 +22,11 @@ Crew leaves `op-x`, `op-orchestrator`, `/op-checkin`, and pstack unchanged. Use 
 3. Append the absolute checkout path to the existing `plugins` array in `~/.config/opencode/opencode.json`. Keep other entries and their options. For example, add `"/home/richard/0xdev/code/opencode-crew"` as one array element.
 4. In Desktop, enable **Crew** under **Settings > Extensions > Plugins** when prompted. Its `server-rpc` capability lets the panel call the read-only board method. Crew never submits answers or permission decisions.
 5. Check that `opencode api get /api/plugin` lists `crew` as active. If the configuration has not refreshed, wait for a safe maintenance window. OpenCode's global reload cancels pending forms and permissions.
-6. Start a new assignment from `op-x`. Open `/crew` in that same thread, or choose **Toggle Crew** in the command palette.
+6. Select `crew-lead` or continue in `op-x`. Request a new assignment. Open `/crew` in that same thread, or choose **Toggle Crew** in the command palette.
 
 ## What appears
 
-The server observes successful nested Code Mode calls to `opencode.session.create` from `op-x` that create independent `op-orchestrator` sessions. It saves one pair of session IDs per dispatch in OpenCode's plugin storage. No titles, messages, approvals, or status snapshots are stored there.
+The server observes successful nested Code Mode calls to `opencode.session.create` that create an independent owner from its matching lead in the table above. It saves one pair of session IDs per dispatch in OpenCode's plugin storage. No titles, messages, approvals, or status snapshots are stored there.
 
 The board reads the current thread's links, follows native `parentID` relationships, and checks pending forms and permissions. It never searches past conversations to guess ownership. Earlier assignments, missed hooks, and sessions created by other paths stay off the board. Reusing an existing owner keeps its original link. The link survives compaction and server restarts on the same installation. The dashboard cannot reconstruct it if storage is lost.
 
@@ -29,4 +38,4 @@ Run `npm run typecheck` and `npm test` with `opencode` on `PATH`. The test uses 
 
 ## Uninstall
 
-Disable **Crew** in Desktop. Remove just the Crew entry from `plugins`. Confirm that `crew` disappears from the plugin list after configuration refresh. This leaves your sessions and other plugins intact. Disabling the plugin does not erase stored ID pairs.
+Finish pending Crew work before removing its agents. Disable **Crew** in Desktop. Remove just the Crew entry from `plugins`. Confirm that `crew` disappears from the plugin list after configuration refresh. This leaves your sessions and other plugins intact. Disabling the plugin does not erase stored ID pairs.

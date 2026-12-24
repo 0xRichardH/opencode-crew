@@ -16,5 +16,12 @@
   },
   "devDependencies": {
     "typescript": "5.9.3"
-  }
+  },
+  "files": [
+    "server.ts",
+    "roles.ts",
+    "prompts",
+    "gui",
+    "docs/crew.png"
+  ]
 }
