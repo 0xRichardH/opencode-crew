@@ -1,11 +1,11 @@
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
 import type { Plugin } from '@opencode/plugin'
 
 const key = 'models'
 export const defaults = { lead: 'magpie/agy-cli/gemini-4-neon', coordinator: 'Routing rule' }
 type Choices = { lead: string; coordinator: string }
-type Role = keyof Choices
-type Fields = Parameters<Plugin.Context['session']['form']['create']>[0]['fields']
-type Answer = Record<string, unknown>
+const promptPath = fileURLToPath(new URL('./prompts/setup-crew.md', import.meta.url))
 
 export async function readChoices(ctx: Plugin.Context): Promise<Choices> {
   const value = await ctx.storage.get(key)
@@ -31,15 +31,11 @@ async function catalog(ctx: Plugin.Context) {
   return models
 }
 
-function field(key: string, title: string, values: string[], description?: string) {
-  return {
-    key,
-    title,
-    description,
-    type: 'string' as const,
-    required: true,
-    options: [...new Set(values)].map((value) => ({ value, label: value })),
-  }
+function listCatalog(models: Map<string, string[]>) {
+  return [...models].map(([model, refs]) => ({
+    model,
+    variants: refs.slice(1).map((ref) => ref.slice(model.length + 1)),
+  }))
 }
 
 export async function registerSetup(
@@ -47,103 +43,127 @@ export async function registerSetup(
   notify: () => Promise<void>,
   reload: () => Promise<void>,
 ) {
-  const waiting = new Map<string, (answer: Answer) => Promise<void>>()
+  const setupPrompt = (await readFile(promptPath, 'utf8')).trim()
+  await ctx.tool.transform((editor) => {
+    editor.add({
+      name: 'crew_models',
+      description:
+        'Read Crew lead and coordinator choices and enabled chat models with variants, or validate and save new choices.',
+      options: { codemode: true },
+      input: {
+        type: 'object',
+        properties: {
+          lead: { type: 'string', description: 'Lead model reference to save.' },
+          coordinator: {
+            type: 'string',
+            description: 'Coordinator model reference or Routing rule to save.',
+          },
+          expected: {
+            type: 'object',
+            properties: {
+              lead: { type: 'string' },
+              coordinator: { type: 'string' },
+            },
+            required: ['lead', 'coordinator'],
+            additionalProperties: false,
+            description: 'Current choices read before confirmation; rejects stale saves.',
+          },
+        },
+        additionalProperties: false,
+      },
+      execute: async (input) => {
+        const value = input as {
+          lead?: unknown
+          coordinator?: unknown
+          expected?: unknown
+        }
+        if (value.lead === undefined && value.coordinator === undefined) {
+          const [current, models] = await Promise.all([readChoices(ctx), catalog(ctx)])
+          return { content: JSON.stringify({ current, defaults, models: listCatalog(models) }) }
+        }
+        if (typeof value.lead !== 'string' || typeof value.coordinator !== 'string')
+          return {
+            content: JSON.stringify({
+              error: 'Provide both lead and coordinator to save, or omit both to read.',
+            }),
+          }
+        let expected: Choices | undefined
+        if (value.expected !== undefined) {
+          const valueExpected = value.expected
+          if (
+            !valueExpected ||
+            typeof valueExpected !== 'object' ||
+            !('lead' in valueExpected) ||
+            !('coordinator' in valueExpected) ||
+            typeof valueExpected.lead !== 'string' ||
+            typeof valueExpected.coordinator !== 'string'
+          )
+            return {
+              content: JSON.stringify({
+                error: 'expected must contain lead and coordinator strings.',
+              }),
+            }
+          expected = {
+            lead: valueExpected.lead,
+            coordinator: valueExpected.coordinator,
+          }
+        }
+        const [fresh, latest] = await Promise.all([catalog(ctx), readChoices(ctx)])
+        const valid = (id: string) => Boolean(fresh.get(id.split('#')[0])?.includes(id))
+        if (!valid(value.lead))
+          return {
+            content: JSON.stringify({
+              error: `Invalid Crew lead model ${JSON.stringify(value.lead)}. Choose an enabled chat model or model#variant from crew_models.`,
+            }),
+          }
+        if (value.coordinator !== defaults.coordinator && !valid(value.coordinator))
+          return {
+            content: JSON.stringify({
+              error: `Invalid Crew coordinator ${JSON.stringify(value.coordinator)}. Choose ${JSON.stringify(defaults.coordinator)} or an enabled chat model or model#variant from crew_models.`,
+            }),
+          }
+        if (expected && (expected.lead !== latest.lead || expected.coordinator !== latest.coordinator))
+          return {
+            content: JSON.stringify({
+              error: 'Models or settings changed. Run /setup-crew again.',
+            }),
+          }
+        await ctx.storage.set(key, { lead: value.lead, coordinator: value.coordinator })
+        await reload()
+        await notify()
+        return {
+          content: JSON.stringify({
+            saved: { lead: value.lead, coordinator: value.coordinator },
+          }),
+        }
+      },
+    })
+  })
+  await ctx.command.transform((editor) =>
+    editor.add({
+      name: 'setup-crew',
+      description:
+        'Configure lead and coordinator models through the agent. Add a provider or model name to filter.',
+      async execute({ sessionID, prompt, delivery }) {
+        const filter = prompt.text.trim()
+        const text = setupPrompt.replace('{{filter}}', filter || '(none)')
+        await ctx.session.prompt({ ...prompt, sessionID, delivery, text })
+      },
+    }),
+  )
   const controller = new AbortController()
   const events = ctx.event.subscribe({
-    types: ['form.replied', 'form.cancelled', 'rpc.crew.models'],
+    types: ['rpc.crew.models'],
     signal: controller.signal,
   })
   void (async () => {
     for await (const event of events) {
       try {
-        if (event.type === 'rpc.crew.models') {
-          await reload()
-          continue
-        }
-        const resume = waiting.get(event.data.id)
-        waiting.delete(event.data.id)
-        if (resume && event.type === 'form.replied') await resume(event.data.answer)
+        if (event.type === 'rpc.crew.models') await reload()
       } catch (error) {
         console.warn('Crew model setup failed', error)
       }
     }
   })()
-
-  await ctx.command.transform((editor) =>
-    editor.add({
-      name: 'setup-crew',
-      description: 'Choose lead and coordinator models. Add a provider or model name to filter.',
-      async execute({ sessionID, prompt }) {
-        const filter = prompt.text.trim().toLowerCase()
-        const current = await readChoices(ctx)
-        const models = await catalog(ctx)
-        const names = [...models.keys()].filter((id) => id.toLowerCase().includes(filter)).sort()
-        async function notice(message: string) {
-          await ctx.session.form.create({
-            sessionID,
-            title: 'Crew models',
-            fields: [field('status', message, ['Close'])],
-          })
-        }
-        if (!names.length)
-          return notice('No matching chat models. Check your providers or run /setup-crew without a filter.')
-        async function ask(title: string, fields: Fields, resume: (answer: Answer) => Promise<void>) {
-          const form = await ctx.session.form.create({ sessionID, title, fields })
-          waiting.set(form.id, resume)
-        }
-        function pick(role: Role) {
-          const base = current[role].split('#')[0]
-          const options = [base, defaults[role], ...names].filter(
-            (id) => id === defaults.coordinator || models.has(id),
-          )
-          return field(
-            role,
-            role === 'lead' ? 'Crew lead' : 'Crew coordinator',
-            options,
-            `Current: ${current[role]}`,
-          )
-        }
-        function variants(role: Role, id: string) {
-          const options = models.get(id) ?? [defaults.coordinator]
-          const selected = current[role]
-          return field(
-            role,
-            role === 'lead' ? 'Lead variant' : 'Coordinator variant',
-            options.includes(selected) ? [selected, ...options] : options,
-          )
-        }
-        async function review(answer: Answer) {
-          const lead = String(answer.lead)
-          const coordinator = String(answer.coordinator)
-          const summary = `Lead: ${lead}\nCoordinator: ${coordinator}\nApplies to new Crew sessions across projects.`
-          const action = field('action', 'Save Crew defaults?', ['Cancel', 'Save'], summary)
-          await ask('Review Crew models', [action], async (choice) => {
-            if (choice.action !== 'Save') return
-            const fresh = await catalog(ctx)
-            const valid = (id: string) => fresh.get(id.split('#')[0])?.includes(id)
-            const latest = await readChoices(ctx)
-            if (
-              !valid(lead) ||
-              (coordinator !== defaults.coordinator && !valid(coordinator)) ||
-              current.lead !== latest.lead ||
-              current.coordinator !== latest.coordinator
-            ) {
-              return notice('Models or settings changed. Run /setup-crew again.')
-            }
-            await ctx.storage.set(key, { lead, coordinator })
-            await reload()
-            await notify()
-          })
-        }
-        await ask('Crew models', [pick('lead'), pick('coordinator')], async (selected) => {
-          await ask(
-            'Crew variants',
-            [variants('lead', String(selected.lead)), variants('coordinator', String(selected.coordinator))],
-            review,
-          )
-        })
-      },
-    }),
-  )
   return () => controller.abort()
 }

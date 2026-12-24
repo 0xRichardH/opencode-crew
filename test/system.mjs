@@ -20,20 +20,24 @@ const model = createServer(async (req, res) => {
   for await (const part of req) body += part
   const input = JSON.parse(body)
   const marker = [...pending.keys()].find((key) => JSON.stringify(input.messages).includes(key))
-  const tool = pending.get(marker)
+  const queued = pending.get(marker)
+  const tool = Array.isArray(queued) ? queued[0] : queued
   let delta = { role: 'assistant', content: 'Local test response.' }
   if (JSON.stringify(input.messages).includes('## Objective'))
     delta.content =
       '## Objective\n- Check the fixture.\n\n## Work State\n### Completed\n- Created an assignment.\n\n## Next Move\n- Inspect the board.'
   let finish = 'stop'
   if (tool && input.tools?.some((t) => t.function.name === tool.name)) {
-    pending.delete(marker)
+    if (Array.isArray(queued)) {
+      queued.shift()
+      if (!queued.length) pending.delete(marker)
+    } else pending.delete(marker)
     delta = {
       role: 'assistant',
       tool_calls: [
         {
           index: 0,
-          id: `call_${marker}`,
+          id: tool.id ?? `call_${marker}`,
           type: 'function',
           function: { name: tool.name, arguments: JSON.stringify(tool.args) },
         },
@@ -216,14 +220,6 @@ try {
   assert.equal(commands.filter((c) => c.name === 'crew-checkin').length, 1)
   assert.ok(!commands.some((c) => c.name === 'op-checkin'))
   assert.equal(commands.filter((c) => c.name === 'setup-crew').length, 1)
-  const setupID = await create('Configure Crew', 'reference')
-  const choose = async (text = '') => {
-    await api(`session/${setupID}/command`, { name: 'setup-crew', text })
-    const [form] = await api(`session/${setupID}/form`)
-    assert.ok(form)
-    return form
-  }
-  const reply = async (form, answer) => api(`session/${setupID}/form/${form.id}/reply`, { answer })
   async function eventually(read) {
     for (let n = 0; n < 80; n++) {
       const value = await read()
@@ -232,28 +228,111 @@ try {
     }
     assert.fail('Timed out waiting for Crew setup')
   }
-  const nextForm = () => eventually(async () => (await api(`session/${setupID}/form`))[0])
   const settings = async () => (await api('agent')).filter((a) => a.id.startsWith('crew-'))
-  async function configure(action) {
-    const form = await choose('fixture')
-    assert.ok(form.fields[0].options.some((o) => o.value === 'fixture/other'))
-    await reply(form, { lead: 'fixture/other', coordinator: 'fixture/local' })
-    const variant = await nextForm()
-    assert.ok(variant.fields[0].options.some((o) => o.value === 'fixture/other#high'))
-    assert.ok(!variant.fields[0].options.some((o) => o.value === 'fixture/other#medium'))
-    await reply(variant, { lead: 'fixture/other#high', coordinator: 'fixture/local#low' })
-    const confirmation = await nextForm()
-    assert.match(confirmation.fields[0].description, /fixture\/other#high/)
-    assert.deepEqual((await settings()).find((a) => a.id === 'crew-lead').model, role('crew-lead').model)
-    await reply(confirmation, { action })
-  }
   const remoteLead = async () => (await api('agent', undefined, other)).find((a) => a.id === 'crew-lead')
   assert.deepEqual((await eventually(remoteLead)).model, role('crew-lead').model)
-  const missing = await choose('not-an-enabled-model')
-  assert.match(missing.fields[0].title, /No matching/)
-  await reply(missing, { status: 'Close' })
-  await configure('Cancel')
-  await configure('Save')
+  const promptID = await create('Configure Crew prompt', 'reference')
+  await api(`session/${promptID}/command`, { name: 'setup-crew', text: 'fixture' })
+  await wait(promptID)
+  assert.deepEqual(await api(`session/${promptID}/form`), [])
+  const setupMessage = (await api(`session/${promptID}/message`)).find((m) => m.type === 'user')
+  assert.match(setupMessage.text, /Configure the Crew lead and coordinator models/)
+  assert.match(setupMessage.text, /Filter: fixture/)
+  assert.match(setupMessage.text, /crew_models/)
+  console.log('Verified /setup-crew prompts the agent without opening a model-picker form')
+
+  const cancelID = await create('Cancel Crew setup', 'reference')
+  pending.set('Filter: fixture', [
+    {
+      id: 'call_cancel_read',
+      name: 'execute',
+      args: { code: 'return await tools.crew_models({})' },
+    },
+    {
+      id: 'call_cancel_question',
+      name: 'question',
+      args: {
+        questions: [
+          {
+            question: 'Accept the proposed Crew models?',
+            header: 'Crew models',
+            options: [
+              { label: 'Accept', description: 'Save the proposed models' },
+              { label: 'Cancel', description: 'Leave Crew models unchanged' },
+            ],
+          },
+        ],
+      },
+    },
+  ])
+  await api(`session/${cancelID}/command`, { name: 'setup-crew', text: 'fixture' })
+  const cancelQuestion = await eventually(async () => (await api(`session/${cancelID}/form`))[0])
+  assert.ok(!cancelQuestion.fields.some((field) => field.key === 'lead' || field.key === 'coordinator'))
+  await api(`session/${cancelID}/form/${cancelQuestion.id}/reply`, {
+    answer: { [cancelQuestion.fields[0].key]: 'Cancel' },
+  })
+  await wait(cancelID)
+  const afterCancel = await settings()
+  assert.deepEqual(afterCancel.find((a) => a.id === 'crew-lead').model, {
+    providerID: 'magpie',
+    id: 'agy-cli/gemini-4-neon',
+  })
+  assert.equal(afterCancel.find((a) => a.id === 'crew-coordinator').model, undefined)
+  console.log('Verified question-tool cancellation leaves Crew models unchanged')
+
+  const setupID = await create('Configure Crew', 'reference')
+  pending.set('Filter: fixture', [
+    {
+      id: 'call_setup_read',
+      name: 'execute',
+      args: { code: 'return await tools.crew_models({})' },
+    },
+    {
+      id: 'call_setup_question',
+      name: 'question',
+      args: {
+        questions: [
+          {
+            question: 'Accept the proposed Crew models?',
+            header: 'Crew models',
+            options: [
+              {
+                label: 'Accept',
+                description: 'Save fixture/other#high and fixture/local#low',
+              },
+              { label: 'Cancel', description: 'Leave Crew models unchanged' },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      id: 'call_setup_save',
+      name: 'execute',
+      args: {
+        code: `return await tools.crew_models({ lead: 'fixture/other#high', coordinator: 'fixture/local#low', expected: { lead: 'magpie/agy-cli/gemini-4-neon', coordinator: 'Routing rule' } })`,
+      },
+    },
+  ])
+  await api(`session/${setupID}/command`, { name: 'setup-crew', text: 'fixture' })
+  const setupQuestion = await eventually(async () => (await api(`session/${setupID}/form`))[0])
+  assert.ok(!setupQuestion.fields.some((field) => field.key === 'lead' || field.key === 'coordinator'))
+  await api(`session/${setupID}/form/${setupQuestion.id}/reply`, {
+    answer: { [setupQuestion.fields[0].key]: 'Accept' },
+  })
+  await wait(setupID)
+  const setupParts = (await api(`session/${setupID}/message`)).flatMap((m) => m.content ?? [])
+  const readResult = setupParts.find((part) => part.id === 'call_setup_read')
+  assert.equal(readResult?.state.status, 'completed')
+  const readText = readResult.state.content.map((part) => part.text ?? '').join('')
+  assert.match(readText, /fixture\/other/)
+  assert.match(readText, /high/)
+  assert.match(readText, /Routing rule/)
+  const saveResult = setupParts.find((part) => part.id === 'call_setup_save')
+  assert.equal(saveResult?.state.status, 'completed')
+  const saveText = saveResult.state.content.map((part) => part.text ?? '').join('')
+  assert.match(saveText, /saved/)
+  assert.match(saveText, /fixture\/local#low/)
   async function verifySetup() {
     const updated = await eventually(async () => {
       const roles = await settings()
@@ -267,12 +346,20 @@ try {
       id: 'local',
       variant: 'low',
     })
-    assert.equal((await api(`session/${setupID}`)).agent, 'reference')
-    assert.deepEqual(await api(`session/${setupID}/message`), [])
   }
   await verifySetup()
-  await eventually(async () => (await remoteLead()).model.variant === 'high')
-  console.log('Verified model setup, variants, cancellation, confirmation and agent reload')
+  await eventually(async () => (await remoteLead())?.model?.variant === 'high')
+  const invalidID = await create('Invalid Crew setup', 'reference')
+  const badLead = await call(invalidID, 'bad-lead', 'execute', {
+    code: `return await tools.crew_models({ lead: 'fixture/other#missing', coordinator: 'Routing rule', expected: { lead: 'fixture/other#high', coordinator: 'fixture/local#low' } })`,
+  })
+  assert.match(badLead, /Invalid Crew lead model/)
+  const stale = await call(invalidID, 'stale-save', 'execute', {
+    code: `return await tools.crew_models({ lead: 'fixture/local', coordinator: 'Routing rule', expected: { lead: 'magpie/agy-cli/gemini-4-neon', coordinator: 'Routing rule' } })`,
+  })
+  assert.match(stale, /Models or settings changed/)
+  await verifySetup()
+  console.log('Verified agent-driven model setup, question confirmation, validation and agent reload')
   const leadID = await create('Crew planning')
   const instructions = (await remoteLead()).system
   const assignmentModel = instructions.match(/Resolve the `crew-coordinator` model as (\S+)/)[1]

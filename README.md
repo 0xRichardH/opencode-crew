@@ -17,13 +17,9 @@ Crew shows session activity and the outcome of the last run. A successful run ca
 
 ## Choose Crew models
 
-Run `/setup-crew` in any session. To shorten the list, add part of a provider or model name, for example `/setup-crew magpie`. Current and default choices remain available when enabled.
+Run `/setup-crew` in any session. The command sends setup instructions to the current agent. The agent reads the enabled chat models and current choices, proposes a Crew lead and coordinator, and asks you to confirm or change roles in chat. To narrow the offered models, add part of a provider or model name, for example `/setup-crew magpie`. Current and default choices remain available when enabled.
 
-1. Pick an enabled chat model for each role. Choose **Routing rule** for the coordinator to follow `~/.agents/subagent-model-routing.md`.
-2. Pick a variant for each model. The plain model ID uses its default variant.
-3. Review both choices and select **Save**. Cancel or dismiss the form to leave the settings unchanged.
-
-Crew saves the pair in OpenCode plugin storage across projects. New Crew leads and assignments use these defaults. Existing sessions keep their selected models. Running `/crew-checkin` switches that thread to the configured Crew lead and model. Setup leaves the original dotfile agents alone. Use `/setup-pstack` for worker models.
+The lead must be an enabled chat model, with an optional variant (`provider/model#variant`). The coordinator can follow `~/.agents/subagent-model-routing.md` by choosing `Routing rule`, or use another enabled chat model. The agent saves the confirmed pair in OpenCode plugin storage across projects. New Crew leads and assignments use these defaults. Existing sessions keep their selected models. Running `/crew-checkin` switches that thread to the configured Crew lead and model. Setup leaves the original dotfile agents alone. Use `/setup-pstack` for worker models.
 
 ## Install locally
 
