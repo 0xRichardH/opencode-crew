@@ -1,6 +1,6 @@
 # Crew
 
-Open `/crew` in a lead thread in OpenCode Desktop. The **Crew** panel lists assignments that thread dispatched while the plugin was active. Use the arrows to expand workers. Open a session to review its requests or inspect its work. The refresh button reads the latest state.
+Open `/crew` in a lead thread in OpenCode Desktop. For routed `crew-lead` threads, the **Crew** panel opens automatically unless you closed it for that session (running `/crew` clears dismissal when reopening). The panel lists assignments that thread dispatched while the plugin was active, sorted by pending requests, active work, and most recent update. The panel tab title shows the total pending count when requests await review. Use the arrows to expand or collapse workers (collapsed rows still surface blocked worker counts). Click a row to open its session and inspect work or pending requests. The refresh button reads the latest state.
 
 Use the check-in command for the current workflow to review decisions, evidence, and task completion.
 
@@ -9,7 +9,7 @@ Use the check-in command for the current workflow to review decisions, evidence,
 | Crew plugin | `crew-lead` | `crew-coordinator` | `/crew-checkin` |
 | Existing dotfiles | `op-x` | `op-orchestrator` | `/op-checkin` |
 
-Crew registers its own agents and command from the bundled [prompts](prompts/). It leaves the original definitions and existing sessions alone. By default, the Crew lead uses `magpie/agy-cli/gemini-4-neon`. The coordinator follows the configured model routing and needs pstack for `poteto-mode`. Both workflows use their own lead and model for check-in. Run the matching command in that lead thread.
+Crew registers its own agents and command from the bundled [prompts](prompts/). It leaves the original definitions and existing sessions alone. By default, the Crew lead uses `google/gemini-4-neon`, and the coordinator follows `~/.agents/subagent-model-routing.md` (`openai/gpt-6.3-astra#medium` by default) and needs pstack for `poteto-mode`. When a default or saved model is not enabled in your OpenCode catalog, Crew omits the explicit model override so OpenCode falls back cleanly to your default model without failing startup or `/crew-checkin`. Both workflows use their own lead for check-in. Run the matching command in that lead thread.
 
 Crew shows session activity and the outcome of the last run. A successful run can leave work unfinished. A count covers native requests only. Questions in chat still belong to the conversation.
 
@@ -17,9 +17,11 @@ Crew shows session activity and the outcome of the last run. A successful run ca
 
 ## Choose Crew models
 
-Run `/setup-crew` in any session. The command sends setup instructions to the current agent. The agent reads the enabled chat models and current choices, proposes a Crew lead and coordinator, and asks you to confirm or change roles in chat. To narrow the offered models, add part of a provider or model name, for example `/setup-crew magpie`. Current and default choices remain available when enabled.
+Run `/setup-crew` in any session. If `opencode-pstack` is not configured, `/setup-crew` runs `opencode plugin add github:0xRichardH/opencode-pstack` automatically before prompting. If `opencode-pstack` is configured but failed to load, `/setup-crew` stops and reports the plugin error.
 
-The lead must be an enabled chat model, with an optional variant (`provider/model#variant`). The coordinator can follow `~/.agents/subagent-model-routing.md` by choosing `Routing rule`, or use another enabled chat model. The agent saves the confirmed pair in OpenCode plugin storage across projects. New Crew leads and assignments use these defaults. Existing sessions keep their selected models. Running `/crew-checkin` switches that thread to the configured Crew lead and model. Setup leaves the original dotfile agents alone. Use `/setup-pstack` for worker models.
+The command sends setup instructions to the current agent. The agent reads the enabled chat models and current choices via `crew_models`, proposes a Crew lead and coordinator, and asks you to confirm or change roles in chat using the native `question` tool. To narrow the offered models, add part of a provider or model name, for example `/setup-crew google`. Current and default choices remain available when enabled.
+
+The lead must be an enabled chat model, with an optional variant (`provider/model#variant`). The coordinator can follow `~/.agents/subagent-model-routing.md` by choosing `Routing rule`, or use another enabled chat model. The agent saves the confirmed pair in OpenCode plugin storage across projects. New Crew leads and assignments use these defaults. Existing sessions keep their selected models. Running `/crew-checkin` switches that thread to the configured Crew lead and model when enabled. Setup leaves the original dotfile agents alone. Use `/setup-pstack` for worker models.
 
 ## Install locally
 
@@ -28,7 +30,7 @@ The lead must be an enabled chat model, with an optional variant (`provider/mode
 3. Append the absolute checkout path to the existing `plugins` array in `~/.config/opencode/opencode.json`. Keep other entries and their options. For example, add `"/home/richard/0xdev/code/opencode-crew"` as one array element.
 4. In Desktop, enable **Crew** under **Settings > Extensions > Plugins** when prompted. Its `server-rpc` capability lets the panel call the read-only board method. Crew never submits answers or permission decisions.
 5. Check that `opencode api get /api/plugin` lists `crew` as active. If the configuration has not refreshed, wait for a safe maintenance window. OpenCode's global reload cancels pending forms and permissions.
-6. Select `crew-lead` or continue in `op-x`. Request a new assignment. Open `/crew` in that same thread, or choose **Toggle Crew** in the command palette.
+6. Select `crew-lead` or continue in `op-x`. Request a new assignment. On `crew-lead` threads, the Crew panel opens automatically; use `/crew` or **Toggle Crew** in the command palette to hide or reopen it.
 
 ## What appears
 
@@ -40,9 +42,9 @@ The board RPC leaves permission counts unknown. Rune reads them from each linked
 
 ## Verify
 
-Crew's pure server logic lives in `blood/` and compiles to `wasm/crew.wasm`. Rebuild it with `npm run build:wasm`. Run `blood test`, `blood check`, and `blood lint` in `blood/`. The TypeScript host calls the WASM exports; the Psychoscript GUI components stay in TypeScript.
+Crew's pure server logic lives in `blood/` and compiles to `wasm/crew.wasm`. Rebuilding or verifying WASM requires the `blood` compiler on `PATH`. Rebuild it with `npm run build:wasm`.
 
-Run `npm run typecheck` and `npm test` with `opencode` on `PATH`. The test uses a disposable home, two temporary projects, a loopback model fixture, and a private OpenCode server. It restarts only that test server.
+Run `npm run verify` with `opencode` and `blood` on `PATH` to run TypeScript typechecking (`npm run typecheck`), Blood checks (`blood check`, `blood lint`, `blood test`), WASM byte-parity verification (`npm run verify:wasm`), and the full system test suite (`npm test`). The system test uses a disposable home, two temporary projects, a loopback model fixture, and a private OpenCode server. It restarts only that test server.
 
 ## Uninstall
 
