@@ -3,22 +3,19 @@ import { readFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { Plugin } from '@opencode/plugin'
-import { catalog as catalogModels, config, readChoices as readWasmChoices, validateModels } from './wasm'
+import { catalog as catalogModels, config, readChoices as readWasmChoices, validateModels } from './wasm.ts'
 
 const key = 'models'
-export const defaults = { lead: config.default_lead, coordinator: config.default_coordinator }
+const defaults = { lead: config.default_lead, coordinator: config.default_coordinator }
 type Choices = { lead: string; coordinator: string }
+type PstackStatus = { status: 'active' } | { status: 'missing' } | { status: 'failed'; error: string }
 const promptPath = fileURLToPath(new URL('./prompts/setup-crew.md', import.meta.url))
 const pstackSpec = 'github:0xRichardH/opencode-pstack'
+const pstackAddTimeoutMs = 60_000
+const pstackGitPattern = /^(?:(?:git\+)?(?:https:\/\/|ssh:\/\/git@)github\.com\/|github:)0xRichardH\/opencode-pstack(?:\.git)?(?:[#@].*)?$/i
 
-function isPstackPackage(target: string) {
-  return (
-    target === 'opencode-pstack' ||
-    target.startsWith('opencode-pstack@') ||
-    target === pstackSpec ||
-    target.startsWith(`${pstackSpec}#`) ||
-    target.startsWith(`${pstackSpec}@`)
-  )
+export function isPstackPackage(target: string) {
+  return target === 'opencode-pstack' || target.startsWith('opencode-pstack@') || pstackGitPattern.test(target)
 }
 
 async function isPstackLocal(path: string) {
@@ -31,23 +28,33 @@ async function isPstackLocal(path: string) {
   }
 }
 
-async function pstackPresent(ctx: Plugin.Context) {
+async function pstackStatus(ctx: Plugin.Context): Promise<PstackStatus> {
   const { data } = await ctx.plugin.list()
+  let failed: PstackStatus | undefined
   for (const plugin of data) {
-    if (plugin.id === 'opencode-pstack') return true
-    if (plugin.source.type === 'package' && isPstackPackage(plugin.source.target)) return true
-    if (plugin.source.type === 'local' && (await isPstackLocal(plugin.source.path))) return true
+    const matches =
+      plugin.id === 'opencode-pstack' ||
+      (plugin.source.type === 'package' && isPstackPackage(plugin.source.target)) ||
+      (plugin.source.type === 'local' && (await isPstackLocal(plugin.source.path)))
+    if (!matches) continue
+    if (plugin.state.status === 'active') return { status: 'active' }
+    failed = { status: 'failed', error: plugin.state.error }
   }
-  return false
+  return failed ?? { status: 'missing' }
 }
 
 function addPstack() {
   return new Promise<void>((resolve, reject) => {
-    execFile('opencode', ['plugin', 'add', pstackSpec], { encoding: 'utf8' }, (error, stdout, stderr) => {
-      if (!error) return resolve()
-      const detail = [stderr.trim(), stdout.trim(), error.message].filter(Boolean).join('\n')
-      reject(new Error(`Failed to add the pstack plugin: ${detail}`))
-    })
+    execFile(
+      'opencode',
+      ['plugin', 'add', pstackSpec],
+      { encoding: 'utf8', timeout: pstackAddTimeoutMs },
+      (error, stdout, stderr) => {
+        if (!error) return resolve()
+        const detail = [stderr.trim(), stdout.trim(), error.message].filter(Boolean).join('\n')
+        reject(new Error(`Failed to add the pstack plugin: ${detail}`))
+      },
+    )
   })
 }
 
@@ -170,22 +177,32 @@ export async function registerSetup(
       description:
         'Configure lead and coordinator models through the agent. Add a provider or model name to filter.',
       async execute({ sessionID, prompt, delivery }) {
-        if (!(await pstackPresent(ctx))) await addPstack()
+        const pstack = await pstackStatus(ctx)
+        if (pstack.status === 'failed') {
+          throw new Error(`The pstack plugin failed to load: ${pstack.error}`)
+        }
+        let pstackNote = 'Already active'
+        if (pstack.status === 'missing') {
+          await addPstack()
+          pstackNote = 'Added opencode-pstack just now (enable or reload if prompted; use /setup-pstack for worker models)'
+        }
         const filter = prompt.text.trim()
-        const text = setupPrompt.replace('{{filter}}', filter || '(none)')
+        const text = setupPrompt
+          .replace('{{filter}}', filter || '(none)')
+          .replace('{{pstack}}', pstackNote)
         await ctx.session.prompt({ ...prompt, sessionID, delivery, text })
       },
     }),
   )
   const controller = new AbortController()
   const events = ctx.event.subscribe({
-    types: ['rpc.crew.models'],
+    types: ['rpc.crew.models', 'model.updated'],
     signal: controller.signal,
   })
   void (async () => {
     for await (const event of events) {
       try {
-        if (event.type === 'rpc.crew.models') await reload()
+        if (event.type === 'rpc.crew.models' || event.type === 'model.updated') await reload()
       } catch (error) {
         console.warn('Crew model setup failed', error)
       }

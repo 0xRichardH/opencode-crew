@@ -6,7 +6,7 @@ Package {
         "crew_choices",
         "crew_catalog",
         "crew_validate_models",
-        "crew_coordinator",
+        "crew_resolve_roles",
         "crew_valid_session_id",
         "crew_board",
         "crew_dispatch_hook",

@@ -10,7 +10,9 @@
   "scripts": {
     "typecheck": "tsc --noEmit && tsc -p gui",
     "test": "node test/system.mjs",
-    "build:wasm": "cd blood && blood build crew --target wasm32-unknown-unknown --emit cdylib -o ../wasm/crew.wasm"
+    "build:wasm": "cd blood && blood build crew --target wasm32-unknown-unknown --emit cdylib -o ../wasm/crew.wasm",
+    "verify:wasm": "node test/verify-wasm.mjs",
+    "verify": "npm run typecheck && (cd blood && blood check && blood lint && blood test) && npm run verify:wasm && npm test"
   },
   "dependencies": {
     "@opencode/plugin": "0.0.0-dev-1608",

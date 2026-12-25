@@ -1,5 +1,5 @@
 import { Plugin, Rpc } from '@opencode/plugin'
-import { registerRoles } from './roles'
+import { registerRoles } from './roles.ts'
 import {
   board,
   dispatchAccept,
@@ -8,7 +8,7 @@ import {
   dispatchPrefix,
   validSessionId,
   type RawRow,
-} from './wasm'
+} from './wasm.ts'
 
 const crew = Rpc.define({
   id: 'crew',
@@ -26,7 +26,28 @@ const crew = Rpc.define({
   events: { models: { schema: { type: 'object', properties: {} } } },
 })
 
+const maxDepth = 16
+const boardConcurrency = 8
+
 type Info = Awaited<ReturnType<Plugin.Context['session']['get']>>
+
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const index = next++
+      if (index >= items.length) return
+      out[index] = await fn(items[index])
+    }
+  })
+  await Promise.all(workers)
+  return out
+}
+
+function isActive(info: Info) {
+  return info.time.busy !== undefined && (info.time.idle === undefined || info.time.busy > info.time.idle)
+}
 
 export default Plugin.define({
   id: 'crew',
@@ -59,31 +80,39 @@ export default Plugin.define({
           })
         )
           return
-        await ctx.storage.set(dispatchKey(event.sessionID, data.id), data.id)
+        const key = dispatchKey(event.sessionID, data.id)
+        if (!key) return
+        await ctx.storage.set(key, data.id)
       } catch (error) {
         console.warn('Crew could not record dispatch', event.id, error)
       }
     })
 
-    async function children(parentID: string) {
+    async function children(parentID: string, depth: number, visited: Set<string>): Promise<RawRow[]> {
+      if (depth >= maxDepth) return []
       const result: Info[] = []
       let cursor: string | undefined
       do {
         const page = await ctx.session.list({ parentID, cursor })
-        result.push(...page.data)
+        for (const item of page.data) {
+          if (!visited.has(item.id)) {
+            visited.add(item.id)
+            result.push(item)
+          }
+        }
         cursor = page.cursor?.next ?? undefined
       } while (cursor)
-      return Promise.all(result.map(row))
+      return mapLimit(result, boardConcurrency, (item) => row(item, depth + 1, visited))
     }
 
-    async function row(info: Info): Promise<RawRow> {
+    async function row(info: Info, depth: number, visited: Set<string>): Promise<RawRow> {
       const sessionID = info.id
       const [forms, descendants] = await Promise.all([
         ctx.session.form
           .list({ sessionID })
           .then((r) => r.length)
           .catch(() => null),
-        children(sessionID).catch(() => null),
+        children(sessionID, depth, visited).catch(() => null),
       ])
       return {
         id: sessionID,
@@ -93,6 +122,8 @@ export default Plugin.define({
         agent: info.agent ?? null,
         outcome: info.outcome ?? null,
         forms,
+        active: isActive(info),
+        updated: info.time.updated,
         children: descendants,
       }
     }
@@ -105,6 +136,8 @@ export default Plugin.define({
       agent: null,
       outcome: null,
       forms: null,
+      active: false,
+      updated: 0,
       children: null,
     })
 
@@ -112,19 +145,20 @@ export default Plugin.define({
       async board(input) {
         const { sessionID } = input as { sessionID: string }
         if (!validSessionId(sessionID)) return { roots: [] }
+        const prefix = dispatchPrefix(sessionID)
+        if (!prefix) return { roots: [] }
         const ids: string[] = []
         let after: string | undefined
         do {
-          const page = await ctx.storage.scan({ prefix: dispatchPrefix(sessionID), after })
+          const page = await ctx.storage.scan({ prefix, after })
           for (const entry of page.entries) if (typeof entry.value === 'string') ids.push(entry.value)
           after = page.next
         } while (after)
-        const roots = await Promise.all(
-          ids.map(async (id) => {
-            const info = await ctx.session.get({ sessionID: id }).catch(() => null)
-            return info ? row(info) : unavailable(id)
-          }),
-        )
+        const visited = new Set<string>(ids)
+        const roots = await mapLimit(ids, boardConcurrency, async (id) => {
+          const info = await ctx.session.get({ sessionID: id }).catch(() => null)
+          return info ? row(info, 0, visited) : unavailable(id)
+        })
         return board(roots)
       },
     })

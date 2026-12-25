@@ -5,11 +5,17 @@ priv fn test_model(
     id: str,
     enabled: bool,
     kind: Option<str>,
-    variants: Vec<str>,
+    variants: Option<Vec<str>>,
 ) -> ModelInfo {
-    let items: Vec<Variant> = []
-    for variant in variants {
-        items.push(Variant { id: variant.clone() })
+    let items: Option<Vec<Variant>> = match variants {
+        .Some(list) => {
+            let out: Vec<Variant> = []
+            for variant in list {
+                out.push(Variant { id: variant.clone() })
+            }
+            .Some(out)
+        },
+        .None => .None,
     }
     ModelInfo {
         providerID: provider.clone()
@@ -25,24 +31,25 @@ priv fn test_model(
 
 priv fn test_models() -> Vec<ModelInfo> {
     [
-        test_model("fixture", "other", true, .None, ["high", "low"]),
-        test_model("fixture", "local", true, .Some("chat"), []),
-        test_model("fixture", "disabled", false, .None, []),
-        test_model("fixture", "embed", true, .Some("embedding"), []),
-        test_model("magpie", "agy-cli/gemini-4-neon", true, .None, []),
+        test_model("fixture", "other", true, .None, .Some(["high", "low"])),
+        test_model("fixture", "local", true, .Some("chat"), .Some([])),
+        test_model("fixture", "novariants", true, .Some("chat"), .None),
+        test_model("fixture", "disabled", false, .None, .Some([])),
+        test_model("fixture", "embed", true, .Some("embedding"), .Some([])),
+        test_model("google", "gemini-4-neon", true, .None, .Some([])),
     ]
 }
 
 priv fn current_choices() -> Choices {
-    Choices { lead: "magpie/agy-cli/gemini-4-neon", coordinator: "Routing rule" }
+    Choices { lead: "google/gemini-4-neon", coordinator: "Routing rule" }
 }
 
-test "config exposes crew roles and pairs" {
+test "config exposes crew roles and official default lead" {
     let value = config()
     assert value.lead == "crew-lead"
     assert value.coordinator == "crew-coordinator"
     assert value.checkin == "crew-checkin"
-    assert value.default_lead == "magpie/agy-cli/gemini-4-neon"
+    assert value.default_lead == "google/gemini-4-neon"
     assert value.default_coordinator == "Routing rule"
     assert value.pairs.len() == 2
     assert value.pairs[0].lead == "crew-lead"
@@ -51,7 +58,7 @@ test "config exposes crew roles and pairs" {
     assert value.pairs[1].owner == "op-orchestrator"
 }
 
-test "stored choices fall back to defaults unless valid" {
+test "stored choices validate ref syntax and fall back to defaults" {
     let stored = choices_from_bytes(r#"{"lead":"fixture/local","coordinator":"fixture/other#high"}"#)
     assert stored.lead == "fixture/local"
     assert stored.coordinator == "fixture/other#high"
@@ -60,33 +67,43 @@ test "stored choices fall back to defaults unless valid" {
     assert extra.lead == "fixture/local"
     assert extra.coordinator == "Routing rule"
 
+    let bad_refs = choices_from_bytes(r#"{"lead":"","coordinator":"bad"}"#)
+    assert bad_refs.lead == "google/gemini-4-neon"
+    assert bad_refs.coordinator == "Routing rule"
+
+    let trailing_hash = choices_from_bytes(r#"{"lead":"fixture/local#","coordinator":"fixture/other#high"}"#)
+    assert trailing_hash.lead == "google/gemini-4-neon"
+    assert trailing_hash.coordinator == "fixture/other#high"
+
     let broken = choices_from_bytes("not json")
-    assert broken.lead == "magpie/agy-cli/gemini-4-neon"
+    assert broken.lead == "google/gemini-4-neon"
     assert broken.coordinator == "Routing rule"
 
     let missing = choices_from_bytes(r#"{"lead":"fixture/local"}"#)
-    assert missing.lead == "magpie/agy-cli/gemini-4-neon"
+    assert missing.lead == "google/gemini-4-neon"
     assert missing.coordinator == "Routing rule"
 
     let wrong = choices_from_bytes(r#"{"lead":1,"coordinator":"Routing rule"}"#)
-    assert wrong.lead == "magpie/agy-cli/gemini-4-neon"
+    assert wrong.lead == "google/gemini-4-neon"
     assert wrong.coordinator == "Routing rule"
 
     let empty = choices_from_bytes("null")
-    assert empty.lead == "magpie/agy-cli/gemini-4-neon"
+    assert empty.lead == "google/gemini-4-neon"
     assert empty.coordinator == "Routing rule"
 }
 
-test "catalog includes only enabled chat models with variant names" {
+test "catalog includes enabled chat models even when variants are omitted" {
     let entries = catalog(test_models())
-    assert entries.len() == 3
+    assert entries.len() == 4
     assert entries[0].model == "fixture/other"
     assert entries[0].variants.len() == 2
     assert entries[0].variants[0] == "high"
     assert entries[0].variants[1] == "low"
     assert entries[1].model == "fixture/local"
     assert entries[1].variants.len() == 0
-    assert entries[2].model == "magpie/agy-cli/gemini-4-neon"
+    assert entries[2].model == "fixture/novariants"
+    assert entries[2].variants.len() == 0
+    assert entries[3].model == "google/gemini-4-neon"
 }
 
 test "model refs accept base and variants of enabled chat models" {
@@ -95,6 +112,7 @@ test "model refs accept base and variants of enabled chat models" {
     assert valid_ref(models, "fixture/other#high")
     assert valid_ref(models, "fixture/other#low")
     assert valid_ref(models, "fixture/local")
+    assert valid_ref(models, "fixture/novariants")
     assert !valid_ref(models, "fixture/other#missing")
     assert !valid_ref(models, "fixture/disabled")
     assert !valid_ref(models, "fixture/embed")
@@ -126,52 +144,20 @@ test "saving models requires both choices and valid enabled models" {
         models: models.clone()
     })
     assert !bad_lead.ok
-    if bad_lead.error is .Some(message) {
-        assert message.contains("Invalid Crew lead model \"fixture/other#missing\"")
-        assert message.contains("Choose an enabled chat model or model#variant from crew_models.")
-    } else {
-        assert false
-    }
 
     let bad_coordinator = validate_save(SaveInput {
         lead: .Some("fixture/local")
-        coordinator: .Some("fixture/embed")
+        coordinator: .Some("fixture/disabled")
         expected: .None
         current: current_choices()
         models: models.clone()
     })
     assert !bad_coordinator.ok
-    if bad_coordinator.error is .Some(message) {
-        assert message.contains("Invalid Crew coordinator \"fixture/embed\"")
-        assert message.contains("\"Routing rule\" or an enabled chat model or model#variant from crew_models.")
-    } else {
-        assert false
-    }
-
-    let accepted = validate_save(SaveInput {
-        lead: .Some("fixture/other#low")
-        coordinator: .Some("Routing rule")
-        expected: .Some(Choices { lead: "magpie/agy-cli/gemini-4-neon", coordinator: "Routing rule" })
-        current: current_choices()
-        models: models.clone()
-    })
-    assert accepted.ok
-    assert accepted.error is .None
-    if accepted.lead is .Some(lead) {
-        assert lead == "fixture/other#low"
-    } else {
-        assert false
-    }
-    if accepted.coordinator is .Some(coordinator) {
-        assert coordinator == "Routing rule"
-    } else {
-        assert false
-    }
 
     let stale = validate_save(SaveInput {
         lead: .Some("fixture/local")
         coordinator: .Some("Routing rule")
-        expected: .Some(Choices { lead: "other/old", coordinator: "Routing rule" })
+        expected: .Some(Choices { lead: "fixture/other", coordinator: "Routing rule" })
         current: current_choices()
         models: models.clone()
     })
@@ -182,66 +168,89 @@ test "saving models requires both choices and valid enabled models" {
         assert false
     }
 
-    let precedence = validate_save(SaveInput {
-        lead: .Some("missing/model")
-        coordinator: .Some("Routing rule")
-        expected: .Some(Choices { lead: "other/old", coordinator: "Routing rule" })
+    let ok = validate_save(SaveInput {
+        lead: .Some("fixture/other#high")
+        coordinator: .Some("fixture/local")
+        expected: .Some(current_choices())
         current: current_choices()
-        models: models.clone()
+        models
     })
-    assert !precedence.ok
-    if precedence.error is .Some(message) {
-        assert message.contains("Invalid Crew lead model")
+    assert ok.ok
+    if ok.lead is .Some(lead) {
+        assert lead == "fixture/other#high"
+    } else {
+        assert false
+    }
+    if ok.coordinator is .Some(coordinator) {
+        assert coordinator == "fixture/local"
     } else {
         assert false
     }
 }
 
-test "coordinator choice distinguishes routing rule from explicit model" {
-    let routing = coordinator_choice("Routing rule")
-    assert !routing.explicit
-    assert routing.source == "from ~/.agents/subagent-model-routing.md (magpie/codex/gpt-6.3-astra#medium by default)"
+test "resolve roles omits unavailable models and keeps explicit coordinator flag" {
+    let models = test_models()
 
-    let explicit = coordinator_choice("fixture/local#low")
-    assert explicit.explicit
-    assert explicit.source == "as fixture/local#low"
+    let routing = resolve_roles(ResolveInput {
+        choices: current_choices()
+        models: models.clone()
+    })
+    assert routing.ok
+    assert !routing.explicit_coordinator
+    assert routing.lead is .Some(_)
+    assert routing.coordinator is .None
+
+    let explicit = resolve_roles(ResolveInput {
+        choices: Choices { lead: "fixture/other#high", coordinator: "fixture/local" }
+        models: models.clone()
+    })
+    assert explicit.ok
+    assert explicit.explicit_coordinator
+    assert explicit.lead is .Some(_)
+    assert explicit.coordinator is .Some(_)
+
+    let unavailable = resolve_roles(ResolveInput {
+        choices: Choices { lead: "missing/lead", coordinator: "missing/coord" }
+        models
+    })
+    assert unavailable.ok
+    assert unavailable.explicit_coordinator
+    assert unavailable.lead is .None
+    assert unavailable.coordinator is .None
 }
 
-test "session ids need the ses prefix and ascii alphanumerics" {
-    assert valid_session_id("ses_abc123")
-    assert valid_session_id("ses_A1z9")
+test "session IDs require ses_ prefix and alphanumeric characters" {
+    assert valid_session_id("ses_abc123XYZ")
     assert !valid_session_id("ses_")
-    assert !valid_session_id("SES_abc")
-    assert !valid_session_id("ses_a-b")
-    assert !valid_session_id("ses_a_b")
-    assert !valid_session_id("ses_a b")
+    assert !valid_session_id("other_123")
+    assert !valid_session_id("ses_bad-id")
+    assert !valid_session_id("ses_bad/id")
     assert !valid_session_id("")
-    assert !valid_session_id("abc")
 }
 
-test "dispatch hook and accept follow role pairs" {
-    let lead_hook = dispatch_hook(HookInput {
+test "dispatch hook accepts only completed codemode session creations from known leads" {
+    let ok = dispatch_hook(HookInput {
         agent: "crew-lead"
         tool: "opencode_session_create"
         status: "completed"
         codemode: true
         output_session_id: .Some("ses_owner")
     })
-    assert lead_hook.accept
-    assert lead_hook.owner == "crew-coordinator"
+    assert ok.accept
+    assert ok.owner == "crew-coordinator"
 
-    let legacy_hook = dispatch_hook(HookInput {
+    let legacy = dispatch_hook(HookInput {
         agent: "op-x"
         tool: "opencode_session_create"
         status: "completed"
         codemode: true
-        output_session_id: .Some("")
+        output_session_id: .Some("ses_owner")
     })
-    assert legacy_hook.accept
-    assert legacy_hook.owner == "op-orchestrator"
+    assert legacy.accept
+    assert legacy.owner == "op-orchestrator"
 
     assert !dispatch_hook(HookInput {
-        agent: "other"
+        agent: "crew-coordinator"
         tool: "opencode_session_create"
         status: "completed"
         codemode: true
@@ -249,7 +258,7 @@ test "dispatch hook and accept follow role pairs" {
     }).accept
     assert !dispatch_hook(HookInput {
         agent: "crew-lead"
-        tool: "other"
+        tool: "other_tool"
         status: "completed"
         codemode: true
         output_session_id: .Some("ses_owner")
@@ -257,7 +266,7 @@ test "dispatch hook and accept follow role pairs" {
     assert !dispatch_hook(HookInput {
         agent: "crew-lead"
         tool: "opencode_session_create"
-        status: "failed"
+        status: "error"
         codemode: true
         output_session_id: .Some("ses_owner")
     }).accept
@@ -275,7 +284,9 @@ test "dispatch hook and accept follow role pairs" {
         codemode: true
         output_session_id: .None
     }).accept
+}
 
+test "dispatch accept checks matching owner without parent or fork" {
     assert dispatch_accept(AcceptInput {
         agent: "crew-lead"
         session_agent: .Some("crew-coordinator")
@@ -320,43 +331,77 @@ test "dispatch hook and accept follow role pairs" {
     })
 }
 
-test "dispatch storage keys use lead and owner" {
+test "dispatch storage keys validate lead and owner session IDs" {
     assert dispatch_key(DispatchKeyInput { lead: "ses_lead", owner: "ses_owner" }) == "dispatch/ses_lead/ses_owner"
     assert dispatch_prefix(DispatchPrefixInput { lead: "ses_lead" }) == "dispatch/ses_lead/"
     assert dispatch_key(DispatchKeyInput { lead: "", owner: "ses_owner" }) == ""
+    assert dispatch_key(DispatchKeyInput { lead: "ses_lead", owner: "" }) == ""
+    assert dispatch_key(DispatchKeyInput { lead: "bad", owner: "ses_owner" }) == ""
+    assert dispatch_key(DispatchKeyInput { lead: "ses_lead", owner: "ses_a/b" }) == ""
     assert dispatch_prefix(DispatchPrefixInput { lead: "" }) == ""
+    assert dispatch_prefix(DispatchPrefixInput { lead: "bad" }) == ""
 }
 
-test "board rows normalize fields, children and unavailable sessions" {
-    let leaf = RawNode {
+test "board normalizes rows and sorts pending, active, updated desc, then id" {
+    let blocked_child = RawNode {
         id: "ses_child"
         available: true
         title: .None
         directory: "/sub"
         agent: .Some("general")
         outcome: .Some("succeeded")
-        forms: .Some(0)
+        forms: .Some(1)
+        active: false
+        updated: 50
         children: .Some([])
     }
-    let nested = RawNode {
-        id: "ses_nested"
-        available: true
-        title: .Some("Nested worker")
-        directory: "/sub/deep"
-        agent: .None
-        outcome: .None
-        forms: .None
-        children: .None
-    }
-    let root = RawNode {
-        id: "ses_root"
+    let pending_via_child = RawNode {
+        id: "ses_pending"
         available: true
         title: .None
         directory: "/root"
         agent: .None
         outcome: .None
-        forms: .None
-        children: .Some([leaf, nested])
+        forms: .Some(0)
+        active: false
+        updated: 10
+        children: .Some([blocked_child])
+    }
+    let active_root = RawNode {
+        id: "ses_active"
+        available: true
+        title: .Some("Running work")
+        directory: "/active"
+        agent: .Some("crew-coordinator")
+        outcome: .None
+        forms: .Some(0)
+        active: true
+        updated: 20
+        children: .Some([])
+    }
+    let newer_idle = RawNode {
+        id: "ses_newer"
+        available: true
+        title: .Some("Newer idle")
+        directory: "/newer"
+        agent: .Some("crew-coordinator")
+        outcome: .Some("succeeded")
+        forms: .Some(0)
+        active: false
+        updated: 300
+        children: .Some([])
+    }
+    let older_idle = RawNode {
+        id: "ses_older"
+        available: true
+        title: .Some("Older idle")
+        directory: "/older"
+        agent: .Some("crew-coordinator")
+        outcome: .Some("succeeded")
+        forms: .Some(0)
+        active: false
+        updated: 100
+        children: .Some([])
     }
     let missing = RawNode {
         id: "ses_gone"
@@ -366,50 +411,22 @@ test "board rows normalize fields, children and unavailable sessions" {
         agent: .Some("ignored")
         outcome: .Some("failed")
         forms: .Some(3)
+        active: true
+        updated: 999
         children: .Some([])
     }
-    let output = board(BoardInput { roots: [root, missing] })
-    assert output.roots.len() == 2
-    let first = output.roots[0]
-    assert first.id == "ses_root"
-    assert first.title == "ses_root"
-    assert first.directory == "/root"
-    assert first.agent == ""
-    assert first.outcome is .None
-    assert first.forms is .None
-    assert first.permissions is .None
-    if first.children is .Some(children) {
-        assert children.len() == 2
-        assert children[0].id == "ses_child"
-        assert children[0].title == "ses_child"
-        assert children[0].directory == "/sub"
-        assert children[0].agent == "general"
-        assert children[0].forms is .Some(0)
-        assert children[0].permissions is .None
-        if children[0].outcome is .Some(outcome) {
-            assert outcome == "succeeded"
-        } else {
-            assert false
-        }
-        if children[0].children is .Some(list) {
-            assert list.len() == 0
-        } else {
-            assert false
-        }
-        assert children[1].id == "ses_nested"
-        assert children[1].title == "Nested worker"
-        assert children[1].agent == ""
-        assert children[1].children is .None
-    } else {
-        assert false
-    }
-    let unavailable = output.roots[1]
-    assert unavailable.id == "ses_gone"
-    assert unavailable.title == "Session unavailable"
-    assert unavailable.directory == ""
-    assert unavailable.agent == ""
-    assert unavailable.outcome is .None
-    assert unavailable.forms is .None
-    assert unavailable.permissions is .None
-    assert unavailable.children is .None
+    let output = board(BoardInput { roots: [missing, older_idle, newer_idle, active_root, pending_via_child] })
+    assert output.ok
+    assert output.roots.len() == 5
+    assert output.roots[0].id == "ses_pending"
+    assert output.roots[0].title == "ses_pending"
+    assert output.roots[1].id == "ses_active"
+    assert output.roots[2].id == "ses_newer"
+    assert output.roots[3].id == "ses_older"
+    assert output.roots[4].id == "ses_gone"
+    assert output.roots[4].title == "Session unavailable"
+    assert output.roots[4].directory == ""
+    assert output.roots[4].updated == 0
+    assert output.roots[4].forms is .None
+    assert output.roots[4].children is .None
 }

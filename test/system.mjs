@@ -97,9 +97,9 @@ async function stop() {
     await closed
   }
 }
-async function api(path, body, directory = home) {
+async function api(path, body, directory = home, method = body ? 'POST' : 'GET') {
   const response = await fetch(address + '/api/' + path, {
-    method: body ? 'POST' : 'GET',
+    method,
     headers: {
       authorization: `Basic ${Buffer.from('opencode:' + password).toString('base64')}`,
       'content-type': 'application/json',
@@ -188,11 +188,11 @@ try {
       model: 'fixture/local',
       permissions: [{ action: 'read', resource: 'private.txt', effect: 'deny' }],
       providers: {
-        magpie: {
+        google: {
           env: ['CREW_TEST'],
           package: '@opencode/ai/providers/openai-compatible',
           settings: { baseURL: `http://127.0.0.1:${model.address().port}/v1` },
-          models: { 'agy-cli/gemini-4-neon': {} },
+          models: { 'gemini-4-neon': {} },
         },
         fixture: {
           env: ['CREW_TEST'],
@@ -220,15 +220,10 @@ try {
     const text = readFileSync(resolve(import.meta.dirname, `../prompts/${name}.md`), 'utf8').trim()
     assert.equal(
       agent.system,
-      text
-        .replace(
-          '{{coordinator}}',
-          'from ~/.agents/subagent-model-routing.md (magpie/codex/gpt-6.3-astra#medium by default)',
-        )
-        .replace('{{checkin}}', resolve(import.meta.dirname, '../prompts/crew-checkin.md')),
+      text.replace('{{checkin}}', resolve(import.meta.dirname, '../prompts/crew-checkin.md')),
     )
   }
-  assert.deepEqual(role('crew-lead').model, { providerID: 'magpie', id: 'agy-cli/gemini-4-neon' })
+  assert.deepEqual(role('crew-lead').model, { providerID: 'google', id: 'gemini-4-neon' })
   assert.equal(role('crew-coordinator').model, undefined)
   const commands = await api('command')
   assert.equal(commands.filter((c) => c.name === 'crew-checkin').length, 1)
@@ -312,8 +307,8 @@ try {
   await wait(cancelID)
   const afterCancel = await settings()
   assert.deepEqual(afterCancel.find((a) => a.id === 'crew-lead').model, {
-    providerID: 'magpie',
-    id: 'agy-cli/gemini-4-neon',
+    providerID: 'google',
+    id: 'gemini-4-neon',
   })
   assert.equal(afterCancel.find((a) => a.id === 'crew-coordinator').model, undefined)
   console.log('Verified question-tool cancellation leaves Crew models unchanged')
@@ -348,7 +343,7 @@ try {
       id: 'call_setup_save',
       name: 'execute',
       args: {
-        code: `return await tools.crew_models({ lead: 'fixture/other#high', coordinator: 'fixture/local#low', expected: { lead: 'magpie/agy-cli/gemini-4-neon', coordinator: 'Routing rule' } })`,
+        code: `return await tools.crew_models({ lead: 'fixture/other#high', coordinator: 'fixture/local#low', expected: { lead: 'google/gemini-4-neon', coordinator: 'Routing rule' } })`,
       },
     },
   ])
@@ -393,11 +388,25 @@ try {
   })
   assert.match(badLead, /Invalid Crew lead model/)
   const stale = await call(invalidID, 'stale-save', 'execute', {
-    code: `return await tools.crew_models({ lead: 'fixture/local', coordinator: 'Routing rule', expected: { lead: 'magpie/agy-cli/gemini-4-neon', coordinator: 'Routing rule' } })`,
+    code: `return await tools.crew_models({ lead: 'fixture/local', coordinator: 'Routing rule', expected: { lead: 'google/gemini-4-neon', coordinator: 'Routing rule' } })`,
   })
   assert.match(stale, /Models or settings changed/)
   await verifySetup()
-  console.log('Verified agent-driven model setup, question confirmation, validation and agent reload')
+  const resetCoord = await call(invalidID, 'reset-coord', 'execute', {
+    code: `return await tools.crew_models({ lead: 'fixture/other#high', coordinator: 'Routing rule', expected: { lead: 'fixture/other#high', coordinator: 'fixture/local#low' } })`,
+  })
+  assert.match(resetCoord, /Routing rule/)
+  await eventually(async () => {
+    const roles = await settings()
+    return roles.find((a) => a.id === 'crew-coordinator')?.model === undefined && roles
+  })
+  assert.match((await settings()).find((a) => a.id === 'crew-lead').system, /openai\/gpt-6\.3-astra#medium/)
+  const restoreCoord = await call(invalidID, 'restore-coord', 'execute', {
+    code: `return await tools.crew_models({ lead: 'fixture/other#high', coordinator: 'fixture/local#low', expected: { lead: 'fixture/other#high', coordinator: 'Routing rule' } })`,
+  })
+  assert.match(restoreCoord, /fixture\/local#low/)
+  await verifySetup()
+  console.log('Verified agent-driven model setup, question confirmation, validation, routing-rule reset and agent reload')
   const leadID = await create('Crew planning')
   const instructions = (await remoteLead()).system
   const assignmentModel = instructions.match(/Resolve the `crew-coordinator` model as (\S+)/)[1]
@@ -459,12 +468,36 @@ try {
       exports: { '.': './index.ts' },
     }),
   )
-  writeFileSync(join(pstackFixture, 'index.ts'), "export default { id: 'pstack-fixture', async setup() {} }\n")
+  writeFileSync(
+    join(pstackFixture, 'index.ts'),
+    "export default { id: 'opencode-pstack', async setup() { throw new Error('broken pstack fixture') } }\n",
+  )
   const currentConfig = JSON.parse(readFileSync(config + '/opencode.json', 'utf8'))
   writeFileSync(
     config + '/opencode.json',
     JSON.stringify({ ...currentConfig, plugins: [...currentConfig.plugins, pstackFixture] }),
   )
+  await start()
+  await eventually(async () =>
+    (await api('plugin')).some(
+      (plugin) => plugin.source?.type === 'local' && plugin.source.path === pstackFixture && plugin.state.status === 'failed',
+    ),
+  )
+  writeFileSync(stubLog, '')
+  const brokenPstackID = await create('Crew setup with broken pstack', 'reference')
+  let brokenFailure
+  try {
+    await api(`session/${brokenPstackID}/command`, { name: 'setup-crew', text: '' })
+  } catch (error) {
+    brokenFailure = error
+  }
+  assert.ok(brokenFailure, 'Failed pstack plugin should block /setup-crew')
+  assert.match(String(brokenFailure.message), /The pstack plugin failed to load/)
+  assert.match(String(brokenFailure.message), /broken pstack fixture/)
+  assert.equal(readFileSync(stubLog, 'utf8'), '')
+  console.log('Verified /setup-crew stops and surfaces a failed pstack plugin without re-adding')
+  await stop()
+  writeFileSync(join(pstackFixture, 'index.ts'), "export default { id: 'pstack-fixture', async setup() {} }\n")
   await start()
   await eventually(async () =>
     (await api('plugin')).some((plugin) => plugin.id === 'pstack-fixture' && plugin.state.status === 'active'),
@@ -476,7 +509,7 @@ try {
   assert.equal(readFileSync(stubLog, 'utf8'), '')
   const presentMessage = (await api(`session/${presentID}/message`)).find((message) => message.type === 'user')
   assert.match(presentMessage.text, /Configure the Crew lead and coordinator models/)
-  console.log('Verified /setup-crew does not add pstack when already present')
+  console.log('Verified /setup-crew does not add pstack when already active')
   await verifySetup()
   const combined = await api('agent')
   for (const id of ['op-x', 'op-orchestrator']) {
@@ -572,6 +605,43 @@ try {
   assert.equal(worker.children[0].id, nested.id)
   assert.equal(worker.children[0].outcome, null)
   console.log('Verified nested and paginated workers')
+
+  const orderedLead = await create('Ordering and unavailable check')
+  const olderRoot = await dispatch(orderedLead, 'older-root', home, 'Older task')
+  await delay(50)
+  const newerRoot = await dispatch(orderedLead, 'newer-root', home, 'Newer task')
+  const deletedRoot = await dispatch(orderedLead, 'deleted-root', home, 'Deleted task')
+  await api(`session/${deletedRoot}`, undefined, home, 'DELETE')
+  const orderedRows = await board(orderedLead)
+  assert.deepEqual(
+    orderedRows.map((row) => row.id),
+    [newerRoot, olderRoot, deletedRoot],
+  )
+  assert.equal(orderedRows[2].title, 'Session unavailable')
+  assert.equal(orderedRows[2].directory, '')
+  assert.equal(orderedRows[2].forms, null)
+  assert.equal(orderedRows[2].permissions, null)
+  console.log('Verified deterministic board ordering and unavailable root handling')
+
+  const resetDefault = await call(orderedLead, 'reset-default-lead', 'execute', {
+    code: `return await tools.crew_models({ lead: 'google/gemini-4-neon', coordinator: 'Routing rule', expected: { lead: 'fixture/other#high', coordinator: 'fixture/local#low' } })`,
+  })
+  assert.match(resetDefault, /google\/gemini-4-neon/)
+  await stop()
+  const withoutGoogle = JSON.parse(readFileSync(config + '/opencode.json', 'utf8'))
+  delete withoutGoogle.providers.google
+  writeFileSync(config + '/opencode.json', JSON.stringify(withoutGoogle))
+  await start()
+  const fallbackRoles = await settings()
+  assert.equal(fallbackRoles.find((a) => a.id === 'crew-lead').model, undefined)
+  assert.equal(fallbackRoles.find((a) => a.id === 'crew-coordinator').model, undefined)
+  const fallbackThread = await create('Unavailable default lead fallback', 'reference')
+  await api(`session/${fallbackThread}/command`, { name: 'crew-checkin', text: '' })
+  await wait(fallbackThread)
+  const fallbackSession = await api(`session/${fallbackThread}`)
+  assert.equal(fallbackSession.agent, 'crew-lead')
+  assert.equal(fallbackSession.outcome, 'succeeded')
+  console.log('Verified graceful fallback when default lead model is not enabled')
 } finally {
   clearTimeout(timeout)
   await stop()

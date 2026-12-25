@@ -1,5 +1,23 @@
 import assert from 'node:assert/strict'
 import { openCrewPanel } from '../gui/panel.ts'
+import { countPending, rowStatus, sortRoots, totalPending } from '../gui/row.ts'
+import { isPstackPackage } from '../models.ts'
+import { catalog, dispatchKey, dispatchPrefix, readChoices } from '../wasm.ts'
+
+function makeRow(overrides = {}) {
+  return {
+    id: 'ses_default',
+    title: 'Task',
+    directory: '/repo',
+    agent: 'crew-coordinator',
+    outcome: null,
+    forms: 0,
+    permissions: 0,
+    updated: 100,
+    children: [],
+    ...overrides,
+  }
+}
 
 export function panelChecks() {
   const opened = []
@@ -32,5 +50,66 @@ export function panelChecks() {
     open({ id: 'open', agent: 'crew-lead' }, state)
   open(undefined)
   assert.deepEqual(opened, [])
-  console.log('Verified crew panel auto-open and per-session dismissal rules')
+
+  const blockedChild = makeRow({ id: 'ses_worker', forms: 1, permissions: 1, updated: 50 })
+  const parent = makeRow({
+    id: 'ses_parent',
+    outcome: 'succeeded',
+    updated: 10,
+    children: [blockedChild],
+  })
+  assert.deepEqual(countPending(parent), { own: 0, children: 2, total: 2 })
+  assert.equal(totalPending([parent]), 2)
+  assert.equal(rowStatus(parent, { ses_parent: {} }, true).text, 'Waiting')
+  assert.equal(rowStatus(parent, { ses_parent: {} }, false).text, 'Running')
+  assert.equal(rowStatus(parent, {}, true).text, 'Waiting')
+  assert.equal(rowStatus(parent, {}, false).text, 'Run succeeded')
+  assert.equal(rowStatus(makeRow({ forms: 1 }), {}, false).text, 'Waiting')
+  assert.equal(rowStatus(makeRow({ permissions: 1 }), null, false).text, 'Waiting')
+  assert.equal(rowStatus(makeRow({ directory: '' }), {}, false).text, 'Unknown')
+
+  const pendingPerm = makeRow({ id: 'ses_perm', permissions: 1, updated: 1 })
+  const activeRow = makeRow({ id: 'ses_active', updated: 5 })
+  const newerIdle = makeRow({ id: 'ses_newer', outcome: 'succeeded', updated: 500 })
+  const olderIdle = makeRow({ id: 'ses_older', outcome: 'succeeded', updated: 200 })
+  const unavailable = makeRow({ id: 'ses_gone', directory: '', forms: null, permissions: null, updated: 0, children: null })
+  const sorted = sortRoots([unavailable, olderIdle, newerIdle, activeRow, pendingPerm], { ses_active: {} })
+  assert.deepEqual(
+    sorted.map((row) => row.id),
+    ['ses_perm', 'ses_active', 'ses_newer', 'ses_older', 'ses_gone'],
+  )
+
+  assert.deepEqual(readChoices({ lead: '', coordinator: 'bad' }), {
+    lead: 'google/gemini-4-neon',
+    coordinator: 'Routing rule',
+  })
+  assert.deepEqual(readChoices({ lead: 'fixture/local#', coordinator: 'fixture/other#high' }), {
+    lead: 'google/gemini-4-neon',
+    coordinator: 'fixture/other#high',
+  })
+  assert.deepEqual(
+    catalog([
+      { providerID: 'fixture', id: 'ok', enabled: true, type: 'chat', variants: [{ id: 'high' }] },
+      { providerID: 'fixture', id: 'no-variants', enabled: true, type: 'chat' },
+      { broken: true },
+    ]),
+    [
+      { model: 'fixture/ok', variants: ['high'] },
+      { model: 'fixture/no-variants', variants: [] },
+    ],
+  )
+  assert.equal(dispatchKey('ses_lead', ''), '')
+  assert.equal(dispatchKey('', 'ses_owner'), '')
+  assert.equal(dispatchKey('bad', 'ses_owner'), '')
+  assert.equal(dispatchPrefix('bad'), '')
+
+  assert.ok(isPstackPackage('opencode-pstack'))
+  assert.ok(isPstackPackage('opencode-pstack@0.15.51'))
+  assert.ok(isPstackPackage('github:0xRichardH/opencode-pstack'))
+  assert.ok(isPstackPackage('github:0xRichardH/opencode-pstack#main'))
+  assert.ok(isPstackPackage('git+https://github.com/0xRichardH/opencode-pstack.git#e361e9a'))
+  assert.ok(isPstackPackage('https://github.com/0xRichardH/opencode-pstack'))
+  assert.ok(!isPstackPackage('github:other/opencode-pstack'))
+
+  console.log('Verified crew panel rules, pending rollup, root sorting, WASM hardening, and pstack specs')
 }

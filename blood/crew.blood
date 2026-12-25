@@ -7,12 +7,6 @@ pub struct Choices {
 }
 
 @derive(std.Json)
-pub struct Defaults {
-    lead: str
-    coordinator: str
-}
-
-@derive(std.Json)
 pub struct Pair {
     lead: str
     owner: str
@@ -39,13 +33,20 @@ pub struct ModelInfo {
     id: str
     enabled: bool
     type: Option<str>
-    variants: Vec<Variant>
+    variants: Option<Vec<Variant>>
 }
 
 @derive(std.Json)
 pub struct CatalogEntry {
     model: str
     variants: Vec<str>
+}
+
+@derive(std.Json)
+pub struct CatalogOutput {
+    ok: bool
+    entries: Vec<CatalogEntry>
+    error: Option<str>
 }
 
 @derive(std.Json)
@@ -66,9 +67,18 @@ pub struct SaveResult {
 }
 
 @derive(std.Json)
-pub struct CoordinatorChoice {
-    explicit: bool
-    source: str
+pub struct ResolveInput {
+    choices: Choices
+    models: Vec<ModelInfo>
+}
+
+@derive(std.Json)
+pub struct ResolveOutput {
+    ok: bool
+    error: Option<str>
+    lead: Option<str>
+    coordinator: Option<str>
+    explicit_coordinator: bool
 }
 
 @derive(std.Json)
@@ -80,6 +90,8 @@ pub struct RawNode {
     agent: Option<str>
     outcome: Option<str>
     forms: Option<u64>
+    active: bool
+    updated: u64
     children: Option<Vec<RawNode>>
 }
 
@@ -92,6 +104,7 @@ pub struct Row {
     outcome: Option<str>
     forms: Option<u64>
     permissions: Option<u64>
+    updated: u64
     children: Option<Vec<Row>>
 }
 
@@ -102,7 +115,9 @@ pub struct BoardInput {
 
 @derive(std.Json)
 pub struct BoardOutput {
+    ok: bool
     roots: Vec<Row>
+    error: Option<str>
 }
 
 @derive(std.Json)
@@ -140,7 +155,7 @@ pub struct DispatchPrefixInput {
 }
 
 priv fn default_lead() -> str {
-    "magpie/agy-cli/gemini-4-neon"
+    "google/gemini-4-neon"
 }
 
 priv fn default_coordinator() -> str {
@@ -157,10 +172,6 @@ priv fn coordinator_id() -> str {
 
 priv fn checkin_id() -> str {
     "crew-checkin"
-}
-
-priv fn defaults() -> Defaults {
-    Defaults { lead: default_lead(), coordinator: default_coordinator() }
 }
 
 priv fn pairs() -> Vec<Pair> {
@@ -181,10 +192,45 @@ priv fn config() -> Config {
     }
 }
 
-priv fn choices_from_bytes(input: [u8]) -> Choices {
-    try { std.json.decode_bytes<Choices>(input)? } catch { std.json.Bad { .. } =>
-        Choices { lead: default_lead(), coordinator: default_coordinator() }
+priv fn valid_ref_syntax(candidate: str) -> bool {
+    let n = candidate.len()
+    if n < 3 { return false }
+    let slash: Option<u64> = .None
+    let hash: Option<u64> = .None
+    let i: u64 = 0
+    while i < n {
+        let b = candidate.byte(i)
+        if b <= 32 || b == 127 { return false }
+        if b == 47 && slash is .None {
+            slash = .Some(i)
+        } else if b == 35 {
+            if hash is .Some(_) { return false }
+            hash = .Some(i)
+        }
+        i += 1
     }
+    let slash_pos = match slash {
+        .Some(pos) => pos,
+        .None => return false,
+    }
+    if slash_pos == 0 { return false }
+    match hash {
+        .Some(hash_pos) => hash_pos > slash_pos + 1 && hash_pos + 1 < n,
+        .None => slash_pos + 1 < n,
+    }
+}
+
+priv fn choices_from_bytes(input: [u8]) -> Choices {
+    let parsed = try { std.json.decode_bytes<Choices>(input)? } catch { std.json.Bad { .. } =>
+        return Choices { lead: default_lead(), coordinator: default_coordinator() }
+    }
+    let lead = if valid_ref_syntax(parsed.lead) { parsed.lead } else { default_lead() }
+    let coordinator = if parsed.coordinator == default_coordinator() || valid_ref_syntax(parsed.coordinator) {
+        parsed.coordinator
+    } else {
+        default_coordinator()
+    }
+    Choices { lead, coordinator }
 }
 
 priv fn quote(value: str) -> str {
@@ -208,8 +254,10 @@ priv fn catalog(models: [ModelInfo]) -> Vec<CatalogEntry> {
     for info in models {
         if is_chat_enabled(info) {
             let variants: Vec<str> = []
-            for variant in info.variants {
-                variants.push(variant.id.clone())
+            if info.variants is .Some(items) {
+                for variant in items {
+                    variants.push(variant.id.clone())
+                }
             }
             entries.push(CatalogEntry { model: model_ref(info), variants })
         }
@@ -222,8 +270,10 @@ priv fn valid_ref(models: [ModelInfo], candidate: str) -> bool {
         if is_chat_enabled(info) {
             let base = model_ref(info)
             if candidate == base { return true }
-            for variant in info.variants {
-                if candidate == "${base}#${variant.id}" { return true }
+            if info.variants is .Some(items) {
+                for variant in items {
+                    if candidate == "${base}#${variant.id}" { return true }
+                }
             }
         }
     }
@@ -262,14 +312,24 @@ priv fn validate_save(input: SaveInput) -> SaveResult {
     }
 }
 
-priv fn coordinator_choice(coordinator: str) -> CoordinatorChoice {
-    if coordinator == default_coordinator() {
-        CoordinatorChoice {
-            explicit: false
-            source: "from ~/.agents/subagent-model-routing.md (magpie/codex/gpt-6.3-astra#medium by default)"
-        }
+priv fn resolve_roles(input: ResolveInput) -> ResolveOutput {
+    let explicit_coordinator = input.choices.coordinator != default_coordinator()
+    let lead: Option<str> = if valid_ref(input.models, input.choices.lead) {
+        .Some(input.choices.lead.clone())
     } else {
-        CoordinatorChoice { explicit: true, source: "as ${coordinator}" }
+        .None
+    }
+    let coordinator: Option<str> = if explicit_coordinator && valid_ref(input.models, input.choices.coordinator) {
+        .Some(input.choices.coordinator.clone())
+    } else {
+        .None
+    }
+    ResolveOutput {
+        ok: true
+        error: .None
+        lead
+        coordinator
+        explicit_coordinator
     }
 }
 
@@ -279,6 +339,23 @@ priv fn valid_session_id(input: [u8]) -> bool {
     let i: u64 = 4
     while i < input.len() {
         let b = input[i]
+        let digit = b >= 48 && b <= 57
+        let upper = b >= 65 && b <= 90
+        let lower = b >= 97 && b <= 122
+        if !(digit || upper || lower) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn valid_session_id_str(input: str) -> bool {
+    if input.len() <= 4 { return false }
+    if input.byte(0) != 115 || input.byte(1) != 101 || input.byte(2) != 115 || input.byte(3) != 95 {
+        return false
+    }
+    let i: u64 = 4
+    while i < input.len() {
+        let b = input.byte(i)
         let digit = b >= 48 && b <= 57
         let upper = b >= 65 && b <= 90
         let lower = b >= 97 && b <= 122
@@ -321,13 +398,89 @@ priv fn dispatch_accept(input: AcceptInput) -> bool {
 }
 
 priv fn dispatch_key(input: DispatchKeyInput) -> str {
-    if input.lead.is_empty() { return "" }
+    if !valid_session_id_str(input.lead) || !valid_session_id_str(input.owner) { return "" }
     "dispatch/${input.lead}/${input.owner}"
 }
 
 priv fn dispatch_prefix(input: DispatchPrefixInput) -> str {
-    if input.lead.is_empty() { return "" }
+    if !valid_session_id_str(input.lead) { return "" }
     "dispatch/${input.lead}/"
+}
+
+priv fn node_has_pending(node: RawNode) -> bool {
+    if !node.available { return false }
+    if node.forms is .Some(count) {
+        if count > 0 { return true }
+    }
+    if node.children is .Some(items) {
+        for item in items {
+            if node_has_pending(item) { return true }
+        }
+    }
+    false
+}
+
+priv fn node_is_active(node: RawNode) -> bool {
+    if !node.available { return false }
+    if node.active { return true }
+    if node.children is .Some(items) {
+        for item in items {
+            if node_is_active(item) { return true }
+        }
+    }
+    false
+}
+
+priv fn node_latest_updated(node: RawNode) -> u64 {
+    if !node.available { return 0 }
+    let latest = node.updated
+    if node.children is .Some(items) {
+        for item in items {
+            let child_updated = node_latest_updated(item)
+            if child_updated > latest { latest = child_updated }
+        }
+    }
+    latest
+}
+
+priv fn str_lt(a: str, b: str) -> bool {
+    let min_len = if a.len() < b.len() { a.len() } else { b.len() }
+    let i: u64 = 0
+    while i < min_len {
+        let ab = a.byte(i)
+        let bb = b.byte(i)
+        if ab != bb { return ab < bb }
+        i += 1
+    }
+    a.len() < b.len()
+}
+
+priv fn node_comes_before(a: RawNode, b: RawNode) -> bool {
+    let ap = node_has_pending(a)
+    let bp = node_has_pending(b)
+    if ap != bp { return ap }
+    let aa = node_is_active(a)
+    let ba = node_is_active(b)
+    if aa != ba { return aa }
+    let au = node_latest_updated(a)
+    let bu = node_latest_updated(b)
+    if au != bu { return au > bu }
+    str_lt(a.id, b.id)
+}
+
+priv fn sort_nodes(nodes: Vec<RawNode>) -> Vec<RawNode> {
+    let sorted: Vec<RawNode> = []
+    for node in nodes {
+        sorted.push(node.clone())
+        let i = sorted.len() - 1
+        while i > 0 && node_comes_before(sorted[i], sorted[i - 1]) {
+            let tmp = sorted[i - 1].clone()
+            sorted[i - 1] = sorted[i].clone()
+            sorted[i] = move tmp
+            i -= 1
+        }
+    }
+    sorted
 }
 
 priv fn normalize_row(node: RawNode) -> Row {
@@ -340,6 +493,7 @@ priv fn normalize_row(node: RawNode) -> Row {
             outcome: .None
             forms: .None
             permissions: .None
+            updated: 0
             children: .None
         }
     }
@@ -367,14 +521,16 @@ priv fn normalize_row(node: RawNode) -> Row {
         }
         forms: node.forms
         permissions: .None
+        updated: node.updated
         children
     }
 }
 
 priv fn board(input: BoardInput) -> BoardOutput {
+    let ordered = sort_nodes(input.roots)
     let roots: Vec<Row> = []
-    for node in input.roots { roots.push(normalize_row(node)) }
-    BoardOutput { roots }
+    for node in ordered { roots.push(normalize_row(node)) }
+    BoardOutput { ok: true, roots, error: .None }
 }
 
 priv fn write_out(mut out: [u8], text: str) -> u64 {
@@ -399,27 +555,45 @@ pub fn crew_choices(input: [u8], mut out: [u8]) -> u64 {
 
 @export("crew_catalog")
 pub fn crew_catalog(input: [u8], mut out: [u8]) -> u64 {
-    let models = try { std.json.decode_bytes<Vec<ModelInfo>>(input)? } catch { std.json.Bad { .. } => [] }
-    write_out(mut out, std.json.encode(catalog(models)))
+    let result = try {
+        let models = std.json.decode_bytes<Vec<ModelInfo>>(input)?
+        CatalogOutput { ok: true, entries: catalog(models), error: .None }
+    } catch {
+        std.json.Bad { .. } => CatalogOutput {
+            ok: false
+            entries: []
+            error: .Some("Failed to decode model catalog")
+        }
+    }
+    write_out(mut out, std.json.encode(result))
 }
 
 @export("crew_validate_models")
 pub fn crew_validate_models(input: [u8], mut out: [u8]) -> u64 {
-    let fallback = SaveInput {
-        lead: .None
-        coordinator: .None
-        expected: .None
-        current: Choices { lead: default_lead(), coordinator: default_coordinator() }
-        models: []
+    let result = try {
+        let value = std.json.decode_bytes<SaveInput>(input)?
+        validate_save(value)
+    } catch {
+        std.json.Bad { .. } => fail_result("Failed to decode model validation input.")
     }
-    let value = try { std.json.decode_bytes<SaveInput>(input)? } catch { std.json.Bad { .. } => fallback }
-    write_out(mut out, std.json.encode(validate_save(value)))
+    write_out(mut out, std.json.encode(result))
 }
 
-@export("crew_coordinator")
-pub fn crew_coordinator(input: [u8], mut out: [u8]) -> u64 {
-    let value = std.text.from_utf8_lossy(input)
-    write_out(mut out, std.json.encode(coordinator_choice(value)))
+@export("crew_resolve_roles")
+pub fn crew_resolve_roles(input: [u8], mut out: [u8]) -> u64 {
+    let result = try {
+        let value = std.json.decode_bytes<ResolveInput>(input)?
+        resolve_roles(value)
+    } catch {
+        std.json.Bad { .. } => ResolveOutput {
+            ok: false
+            error: .Some("Failed to decode role resolution input")
+            lead: .None
+            coordinator: .None
+            explicit_coordinator: false
+        }
+    }
+    write_out(mut out, std.json.encode(result))
 }
 
 @export("crew_valid_session_id")
@@ -429,8 +603,17 @@ pub fn crew_valid_session_id(input: [u8]) -> i32 {
 
 @export("crew_board")
 pub fn crew_board(input: [u8], mut out: [u8]) -> u64 {
-    let value = try { std.json.decode_bytes<BoardInput>(input)? } catch { std.json.Bad { .. } => BoardInput { roots: [] } }
-    write_out(mut out, std.json.encode(board(value)))
+    let result = try {
+        let value = std.json.decode_bytes<BoardInput>(input)?
+        board(value)
+    } catch {
+        std.json.Bad { .. } => BoardOutput {
+            ok: false
+            roots: []
+            error: .Some("Failed to decode board input")
+        }
+    }
+    write_out(mut out, std.json.encode(result))
 }
 
 @export("crew_dispatch_hook")
