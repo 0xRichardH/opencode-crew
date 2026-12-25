@@ -1,8 +1,8 @@
 import plugin from '@opencode/plugin'
 import ui from '@opencode/ui'
 import { rows } from './rows'
-import { loadPermissions, type Row } from './row'
-import { openCrewPanel } from './panel'
+import { loadPermissions, sortRoots, totalPending, type Row } from './row'
+import { LEAD_AGENTS, openCrewPanel } from './panel'
 
 type Activity = Record<string, unknown>
 type Board = { roots: Row[] }
@@ -15,15 +15,29 @@ export default plugin.defineWindow((ctx) => {
   const server = ctx.GetService('Server')
   const store = ctx.GetService('Store')
   const changed = ctx.CreateSignal<[]>()
-  const collapsed = new Set<string>()
+  const collapsedBySession = new Map<string, Set<string>>()
   const dismissed = store.SessionValue<boolean>('panel-dismissed', false)
   let current = ''
   let snapshot: Snapshot | undefined
   let failed = false
   let generation = 0
+  let inFlight: number | undefined
+  let pendingRefresh = false
+  let refreshQueued = false
   let scheduled: TaskHandle | undefined
 
+  function collapsedFor(sessionId: string) {
+    let set = collapsedBySession.get(sessionId)
+    if (!set) {
+      set = new Set<string>()
+      collapsedBySession.set(sessionId, set)
+    }
+    return set
+  }
+
   function toggle(id: string) {
+    if (!current) return
+    const collapsed = collapsedFor(current)
     if (collapsed.has(id)) collapsed.delete(id)
     else collapsed.add(id)
     changed.Fire()
@@ -32,13 +46,21 @@ export default plugin.defineWindow((ctx) => {
   async function refresh() {
     const session = sessions.Routed()
     if (!session || session.id !== current) return
-    const ticket = ++generation
+    if (inFlight === generation) {
+      pendingRefresh = true
+      return
+    }
+    const targetId = current
+    const runGen = generation
+    inFlight = runGen
+    pendingRefresh = false
+    changed.Fire()
     const options = { directory: session.directory, server: session.serverId, timeout: 10 }
     try {
-      const board = await server.RpcAsync<{ output: Board }>('crew', 'board', { sessionID: current }, options)
+      const board = await server.RpcAsync<{ output: Board }>('crew', 'board', { sessionID: targetId }, options)
       if (!board.ok || !board.json?.output?.roots) throw new Error(`Crew board unavailable (${board.status})`)
-      if (ticket !== generation) return
-      const roots = await loadPermissions(board.json.output.roots, async (path) => {
+      if (runGen !== generation || targetId !== current) return
+      const loaded = await loadPermissions(board.json.output.roots, async (path) => {
         const result = await server.RequestAsync<{ data: unknown[] }>('GET', path, undefined, options)
         return result.ok ? result.json?.data : null
       })
@@ -48,23 +70,37 @@ export default plugin.defineWindow((ctx) => {
         undefined,
         options,
       )
-      if (ticket !== generation) return
+      if (runGen !== generation || targetId !== current) return
+      const active = activity.ok ? (activity.json?.data ?? null) : null
       snapshot = {
-        roots,
-        active: activity.ok ? (activity.json?.data ?? null) : null,
+        roots: sortRoots(loaded, active),
+        active,
       }
       failed = false
     } catch (error) {
-      if (ticket !== generation) return
+      if (runGen !== generation || targetId !== current) return
       console.warn('Crew refresh failed', String(error))
       failed = true
       snapshot = undefined
+    } finally {
+      if (inFlight === runGen) {
+        inFlight = undefined
+        changed.Fire()
+        if (pendingRefresh && current === targetId && layout.PanelState('board', current) === 'visible') {
+          pendingRefresh = false
+          task.defer(refresh)
+        }
+      }
     }
-    changed.Fire()
   }
 
   function schedule() {
-    if (!current || scheduled) return
+    if (!current) return
+    if (inFlight === generation) {
+      pendingRefresh = true
+      return
+    }
+    if (scheduled) return
     scheduled = task.delay(0.35, () => {
       scheduled = undefined
       if (layout.PanelState('board', current) === 'visible') return refresh()
@@ -74,12 +110,20 @@ export default plugin.defineWindow((ctx) => {
   function select(id: string) {
     if (id !== current) {
       generation++
+      inFlight = undefined
+      pendingRefresh = false
       current = id
       snapshot = undefined
       failed = false
-      collapsed.clear()
+      changed.Fire()
     }
-    if (id) task.defer(refresh)
+    if (id && !refreshQueued) {
+      refreshQueued = true
+      task.defer(() => {
+        refreshQueued = false
+        void refresh()
+      })
+    }
   }
 
   function autoOpen() {
@@ -91,6 +135,13 @@ export default plugin.defineWindow((ctx) => {
       layout.PanelState('board', session.id),
       (id) => layout.OpenPanel('board', { sessionId: id }),
     )
+  }
+
+  function syncRouted() {
+    const session = sessions.Routed()
+    if (session && layout.PanelState('board', session.id) === 'visible') select(session.id)
+    else select('')
+    autoOpen()
   }
 
   for (const prefix of [
@@ -108,25 +159,36 @@ export default plugin.defineWindow((ctx) => {
   server.Connected.Connect((connected) => {
     if (connected) return schedule()
     generation++
+    inFlight = undefined
+    pendingRefresh = false
     snapshot = undefined
     failed = true
     changed.Fire()
   })
-  sessions.RoutedChanged.Connect(() => {
-    select('')
-    autoOpen()
-  })
+  sessions.RoutedChanged.Connect(syncRouted)
   sessions.Changed.Connect(autoOpen)
   ctx.AddCommand({
     id: 'open',
     title: 'Toggle Crew',
     requiresSession: true,
     slash: { name: 'crew' },
-    run: () => layout.TogglePanel('board'),
+    run: () => {
+      const session = sessions.Routed()
+      if (session && layout.PanelState('board', session.id) === 'closed') {
+        dismissed.Set(session.id, false)
+      }
+      layout.TogglePanel('board')
+    },
   })
   ctx.AddPanel({
     id: 'board',
     title: 'Crew',
+    tabTitle: (sessionId) => {
+      changed.Version()
+      if (sessionId !== current || !snapshot) return 'Crew'
+      const count = totalPending(snapshot.roots)
+      return count > 0 ? `Crew (${count})` : 'Crew'
+    },
     icon: 'branch-out',
     width: 380,
     onFocus: (props) => select(props.sessionId),
@@ -135,24 +197,19 @@ export default plugin.defineWindow((ctx) => {
       if (props.sessionId === current) select('')
     },
     render: (_view, props) => {
-      if (props.active && props.sessionId !== current) select(props.sessionId)
       const session = sessions.Routed()
       if (!session || session.id !== props.sessionId)
         return ui.text('Open a thread to see its assignments.', { pad: 16 })
       const open = (sessionId: string) => tabs.Open({ sessionId, server: session.serverId })
       const data = current === session.id ? snapshot : undefined
       const count = data?.roots.length
-      const requests = (items: Row[]): number =>
-        items.reduce(
-          (sum, item) => sum + (item.forms ?? 0) + (item.permissions ?? 0) + requests(item.children ?? []),
-          0,
-        )
-      const pending = requests(data?.roots ?? [])
+      const pending = totalPending(data?.roots ?? [])
+      const refreshing = inFlight !== undefined && current === session.id
       const message = failed
         ? 'Crew could not reach the board. Check the plugin and retry.'
         : !data
           ? 'Reading assignments…'
-          : session.agent === 'crew-lead' || session.agent === 'op-x'
+          : session.agent && LEAD_AGENTS.has(session.agent)
             ? 'No dispatches recorded yet. Crew tracks new assignments from this thread after installation. Reusing an older session does not add it.'
             : 'Open the lead thread that dispatched the work.'
       return ui.col({ w: 'full', h: 'full' }, [
@@ -170,13 +227,21 @@ export default plugin.defineWindow((ctx) => {
               variant: 'warning',
               help: 'Native forms and permissions across all workers',
             }),
-          ui.iconButton({ icon: 'refresh', label: 'Refresh Crew', variant: 'ghost', onPress: refresh }),
+          ui.iconButton({
+            icon: 'refresh',
+            label: refreshing ? 'Refreshing Crew' : 'Refresh Crew',
+            help: refreshing ? 'Refreshing…' : 'Refresh Crew',
+            variant: 'ghost',
+            disabled: refreshing,
+            opacity: refreshing ? 0.5 : 1,
+            onPress: refresh,
+          }),
         ]),
         ui.box({ h: 1, fill: 'border-weak' }),
         ui.col(
           { grow: 1, scrollY: true, px: 6, py: 6 },
           data && data.roots.length
-            ? rows(data.roots, data.active, collapsed, toggle, open, props.width)
+            ? rows(data.roots, data.active, collapsedFor(session.id), toggle, open, props.width)
             : [ui.text(message, { pad: 12, color: failed ? 'status-danger' : 'text-weak', wrap: true })],
         ),
         ui.box({ h: 1, fill: 'border-weak' }),
@@ -190,5 +255,5 @@ export default plugin.defineWindow((ctx) => {
       ])
     },
   })
-  task.defer(autoOpen)
+  task.defer(syncRouted)
 })

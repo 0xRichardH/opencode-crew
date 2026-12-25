@@ -1,24 +1,5 @@
 import ui from '@opencode/ui'
-import type { Row } from './row'
-
-function status(row: Row, active: Record<string, unknown> | null): UiNode {
-  if (!active || !row.directory)
-    return ui.badge({ text: 'Unknown', variant: 'subtle', help: 'Activity unavailable' })
-  if (row.id in active) {
-    if (row.forms || row.permissions) return ui.badge({ text: 'Waiting', variant: 'warning', icon: 'clock' })
-    return ui.badge({ text: 'Running', variant: 'accent', icon: 'status-active' })
-  }
-  switch (row.outcome) {
-    case 'succeeded':
-      return ui.badge({ text: 'Run succeeded', variant: 'subtle', icon: 'circle-check' })
-    case 'failed':
-      return ui.badge({ text: 'Run failed', variant: 'danger', icon: 'circle-x' })
-    case 'interrupted':
-      return ui.badge({ text: 'Interrupted', variant: 'warning', icon: 'circle-ban-sign' })
-    default:
-      return ui.badge({ text: 'Idle', variant: 'subtle', help: 'No recorded outcome' })
-  }
-}
+import { countPending, rowStatus, type Row } from './row'
 
 function pending(count: number | null, label: string) {
   if (count === 0) return null
@@ -42,6 +23,7 @@ export function rows(
   function visit(row: Row, depth: number) {
     const count = row.children?.length
     const folded = collapsed.has(row.id)
+    const counts = countPending(row)
     const project = row.directory.split(/[\\/]/).filter(Boolean).pop() ?? 'Unknown project'
     const detail = [project]
     if (depth && row.agent) detail.push(row.agent)
@@ -95,7 +77,7 @@ export function rows(
                   truncate: true,
                   help: `${row.title}\n${row.id}`,
                 }),
-                status(row, active),
+                ui.badge(rowStatus(row, active, folded)),
               ]),
               ui.row({ w: 'full', align: 'center', gap: 5 }, [
                 ui.text(detail.join(' · '), {
@@ -108,6 +90,13 @@ export function rows(
                 }),
                 pending(row.forms, 'form'),
                 pending(row.permissions, 'permission'),
+                folded &&
+                  counts.children > 0 &&
+                  ui.badge({
+                    text: `${counts.children} in workers`,
+                    variant: 'warning',
+                    help: 'Expand to review worker requests',
+                  }),
               ]),
             ],
           ),
