@@ -10,6 +10,7 @@ Package {
         "crew_valid_session_id",
         "crew_board",
         "crew_decide",
+        "crew_valid_stored_decision",
         "crew_dispatch_hook",
         "crew_dispatch_accept",
         "crew_dispatch_key",

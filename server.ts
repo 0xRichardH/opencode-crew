@@ -1,6 +1,7 @@
 import { Plugin, Rpc } from '@opencode/plugin'
 import { decisionMethod, registerDecisions } from './decisions.ts'
 import { registerRoles } from './roles.ts'
+import { migrateStorage } from './storage.ts'
 import {
   board,
   dispatchAccept,
@@ -61,6 +62,7 @@ function isActive(info: Info) {
 export default Plugin.define({
   id: 'crew',
   async setup(ctx) {
+    await migrateStorage(ctx.storage)
     await ctx.tool.hook('execute.after', async (event) => {
       const output = 'result' in event ? event.result.output : undefined
       const outputSessionID =

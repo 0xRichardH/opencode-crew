@@ -62,6 +62,18 @@ The board reads the current thread's links, follows native `parentID` relationsh
 
 The board RPC leaves permission counts unknown. Rune reads them from each linked session’s permission endpoint because a folder can contain multiple workspaces. Missing responses stay unknown. Pending requests reflect the live server and can disappear after a restart. Their absence grants no approval.
 
+## Storage upgrades
+
+Crew checks OpenCode plugin storage before registering its tools, commands, hooks and board. The integer `schemaVersion` belongs to storage. It is independent of the package version, board RPC and decision revisions.
+
+On a fresh install or when the marker is absent or zero, Crew validates the saved model choices, dispatch links and any Inbox records. The only write is `schemaVersion = 1`. Crew leaves existing keys and values in place, including pending prompts, delivery failures and message IDs. It sends no prompts and needs no model or network connection for this step. A current store skips migration.
+
+If startup stops during adoption, retry once storage is available. If the plugin reports an invalid record or marker, preserve the store and repair or restore that entry before restarting. If the version is newer, use a Crew build that supports it. Never lower the version manually. Check the Crew entry in `opencode api get /api/plugin` for startup errors.
+
+OpenCode shares storage across projects under the `crew` plugin ID. Simultaneous version 1 startups validate without changing records and can safely write the same marker. Run one Crew version against a store at a time. The host lacks cross-process compare-and-set, and older builds ignore the marker.
+
+For a future format change, append a step to `upgrades` in `storage.ts`. Preserve a recoverable copy before transforming records. Validate the replacement before advancing the marker and test interruption at each write. Coordinate writers before introducing any step that cannot safely run twice.
+
 ## Verify
 
 Crew's pure server logic lives in `blood/` and compiles to `wasm/crew.wasm`. Rebuilding or verifying WASM requires the `blood` compiler on `PATH`. Rebuild it with `npm run build:wasm`.

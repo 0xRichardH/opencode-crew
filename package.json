@@ -24,6 +24,7 @@
   },
   "files": [
     "server.ts",
+    "storage.ts",
     "decisions.ts",
     "delivery.ts",
     "roles.ts",

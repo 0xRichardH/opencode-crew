@@ -83,6 +83,7 @@ type Exports = {
   crew_dispatch_key: JsonCall
   crew_dispatch_prefix: JsonCall
   crew_decide: JsonCall
+  crew_valid_stored_decision: BytesCall
 }
 
 const requiredExports = [
@@ -100,6 +101,7 @@ const requiredExports = [
   'crew_dispatch_key',
   'crew_dispatch_prefix',
   'crew_decide',
+  'crew_valid_stored_decision',
 ] as const
 
 function loadWasm(): Exports {
@@ -276,6 +278,10 @@ export function dispatchKey(lead: string, owner: string): string {
 
 export function dispatchPrefix(lead: string): string {
   return invoke(wasm.crew_dispatch_prefix, encodeJson({ lead }))
+}
+
+export function validStoredDecision(key: string, value: unknown): boolean {
+  return invokeBool(wasm.crew_valid_stored_decision, encodeJson({ key, value }))
 }
 
 export function decide(
