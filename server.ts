@@ -1,4 +1,5 @@
 import { Plugin, Rpc } from '@opencode/plugin'
+import { decisionMethod, registerDecisions } from './decisions.ts'
 import { registerRoles } from './roles.ts'
 import {
   board,
@@ -13,6 +14,7 @@ import {
 const crew = Rpc.define({
   id: 'crew',
   methods: {
+    decision: decisionMethod,
     board: {
       input: {
         type: 'object',
@@ -20,10 +22,17 @@ const crew = Rpc.define({
         required: ['sessionID'],
         additionalProperties: false,
       },
-      output: { type: 'object', properties: { roots: { type: 'array' } }, required: ['roots'] },
+      output: {
+        type: 'object',
+        properties: { roots: { type: 'array' }, decisions: { type: 'array' } },
+        required: ['roots', 'decisions'],
+      },
     },
   },
-  events: { models: { schema: { type: 'object', properties: {} } } },
+  events: {
+    models: { schema: { type: 'object', properties: {} } },
+    decision: { schema: { type: 'object', properties: {} } },
+  },
 })
 
 const maxDepth = 16
@@ -141,12 +150,14 @@ export default Plugin.define({
       children: null,
     })
 
+    const decisions = await registerDecisions(ctx, () => registration.events.emit('decision', {}))
     const registration = await ctx.rpc.register(crew, {
+      decision: decisions.decision,
       async board(input) {
         const { sessionID } = input as { sessionID: string }
-        if (!validSessionId(sessionID)) return { roots: [] }
+        if (!validSessionId(sessionID)) return { roots: [], decisions: [] }
         const prefix = dispatchPrefix(sessionID)
-        if (!prefix) return { roots: [] }
+        if (!prefix) return { roots: [], decisions: [] }
         const ids: string[] = []
         let after: string | undefined
         do {
@@ -159,7 +170,7 @@ export default Plugin.define({
           const info = await ctx.session.get({ sessionID: id }).catch(() => null)
           return info ? row(info, 0, visited) : unavailable(id)
         })
-        return board(roots)
+        return { ...board(roots), decisions: await decisions.list(sessionID, new Set(ids)) }
       },
     })
     return registerRoles(ctx, () => registration.events.emit('models', {}))

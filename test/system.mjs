@@ -1,6 +1,7 @@
 import { loadPermissions } from '../gui/row.ts'
 import { pendingChecks } from './pending.mjs'
 import { panelChecks } from './panel.mjs'
+import { decisionChecks } from './decisions.mjs'
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -204,6 +205,8 @@ try {
     }),
   )
   await start()
+  const emptyLead = await create('Empty Crew board')
+  assert.deepEqual((await api('rpc/crew/board', { input: { sessionID: emptyLead } })).decisions, [])
   const agents = await api('agent')
   const role = (id) => agents.find((agent) => agent.id === id)
   for (const [name, legacy] of [
@@ -585,6 +588,7 @@ try {
   console.log('Verified nested dispatch, separate mains, projects, decoy and native child')
   await pendingChecks({ api, pending, board, a, first, wait })
   console.log('Verified cross-project question and permission lifecycle')
+  const retryDecision = await decisionChecks({ api, call, wait, a, b, first, second, decoy })
   await api(`session/${a}/compact`, {})
   await wait(a)
   assert.ok(
@@ -596,6 +600,7 @@ try {
   await start()
   await verify()
   await verifyPairs()
+  await retryDecision()
   console.log('Verified restart')
   const nested = await api('session', { parentID: child.id, title: 'Nested worker' })
   for (let i = 0; i < 51; i++) await api('session', { parentID: first, title: 'Another worker' })

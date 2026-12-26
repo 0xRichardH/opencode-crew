@@ -82,6 +82,7 @@ type Exports = {
   crew_dispatch_accept: BytesCall
   crew_dispatch_key: JsonCall
   crew_dispatch_prefix: JsonCall
+  crew_decide: JsonCall
 }
 
 const requiredExports = [
@@ -98,6 +99,7 @@ const requiredExports = [
   'crew_dispatch_accept',
   'crew_dispatch_key',
   'crew_dispatch_prefix',
+  'crew_decide',
 ] as const
 
 function loadWasm(): Exports {
@@ -274,4 +276,17 @@ export function dispatchKey(lead: string, owner: string): string {
 
 export function dispatchPrefix(lead: string): string {
   return invoke(wasm.crew_dispatch_prefix, encodeJson({ lead }))
+}
+
+export function decide(
+  stage: string,
+  revision: number,
+  action: string,
+  expected: number,
+  choices: string[],
+  choice: number | null,
+  delivery: string | null,
+): 'review' | 'inbox' | 'answered' | 'retry' | 'reject' {
+  if (choice !== null && !Number.isSafeInteger(choice)) return 'reject'
+  return callJson(wasm.crew_decide, { stage, revision, action, expected, choices, choice, delivery })
 }

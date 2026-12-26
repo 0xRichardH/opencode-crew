@@ -154,6 +154,17 @@ pub struct DispatchPrefixInput {
     lead: str
 }
 
+@derive(std.Json)
+pub struct DecisionInput {
+    stage: str
+    revision: u64
+    action: str
+    expected: u64
+    choices: Vec<str>
+    choice: Option<u64>
+    delivery: Option<str>
+}
+
 priv fn default_lead() -> str {
     "google/gemini-4-neon"
 }
@@ -407,6 +418,44 @@ priv fn dispatch_prefix(input: DispatchPrefixInput) -> str {
     "dispatch/${input.lead}/"
 }
 
+priv fn has_nonblank_text(value: str) -> bool {
+    for c in value.chars() {
+        if !std.text.is_whitespace(c) { return true }
+    }
+    false
+}
+
+priv fn valid_decision_choices(choices: [str]) -> bool {
+    if choices.len() < 2 || choices.len() > 6 { return false }
+    for i in 0..choices.len() {
+        if choices[i].len() > 160 || !has_nonblank_text(choices[i]) { return false }
+        for j in 0..i {
+            if choices[i] == choices[j] { return false }
+        }
+    }
+    true
+}
+
+priv fn decide(input: DecisionInput) -> str {
+    if input.revision != input.expected { return "reject" }
+    if input.choice is .Some(index) {
+        if index >= input.choices.len() { return "reject" }
+        if input.stage == "review" && input.action == "resolve" { return "answered" }
+        if input.stage == "inbox" && input.action == "answer" { return "answered" }
+        return "reject"
+    }
+    if input.stage == "new" && input.action == "ask" && input.revision == 0 && valid_decision_choices(input.choices) {
+        return "review"
+    }
+    if input.stage == "review" && input.action == "escalate" { return "inbox" }
+    if input.action == "retry" && (input.stage == "review" || input.stage == "answered") {
+        if input.delivery is .Some(status) {
+            if status == "failed" || status == "uncertain" || status == "queued" { return "retry" }
+        }
+    }
+    "reject"
+}
+
 priv fn node_has_pending(node: RawNode) -> bool {
     if !node.available { return false }
     if node.forms is .Some(count) {
@@ -653,4 +702,15 @@ pub fn crew_dispatch_prefix(input: [u8], mut out: [u8]) -> u64 {
     let fallback = DispatchPrefixInput { lead: "" }
     let value = try { std.json.decode_bytes<DispatchPrefixInput>(input)? } catch { std.json.Bad { .. } => fallback }
     write_out(mut out, dispatch_prefix(value))
+}
+
+@export("crew_decide")
+pub fn crew_decide(input: [u8], mut out: [u8]) -> u64 {
+    let result = try {
+        let value = std.json.decode_bytes<DecisionInput>(input)?
+        decide(value)
+    } catch {
+        std.json.Bad { .. } => "reject"
+    }
+    write_out(mut out, std.json.encode(result))
 }

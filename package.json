@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@opencode/plugin": "0.0.0-dev-1608",
+    "@opencode/schema": "0.0.0-dev-1608",
     "opencode-pstack": "git+https://github.com/0xRichardH/opencode-pstack.git#e361e9a67cb5d51c50f39393b584ad6eb5dadfc2"
   },
   "devDependencies": {
@@ -23,6 +24,8 @@
   },
   "files": [
     "server.ts",
+    "decisions.ts",
+    "delivery.ts",
     "roles.ts",
     "models.ts",
     "wasm.ts",
@@ -30,6 +33,7 @@
     "wasm",
     "prompts",
     "gui",
-    "docs/crew.png"
+    "docs/crew.png",
+    "docs/inbox.png"
   ]
 }
