@@ -1,6 +1,8 @@
 import { loadPermissions } from '../gui/row.ts'
 import { pendingChecks } from './pending.mjs'
 import { panelChecks } from './panel.mjs'
+import { decisionChecks } from './decisions.mjs'
+import { checkFreshStorage, storageChecks, storageFixture } from './storage.mjs'
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -113,7 +115,7 @@ async function api(path, body, directory = home, method = body ? 'POST' : 'GET')
   if (path.startsWith('rpc/')) return JSON.parse(text).output
   if (text) return JSON.parse(text).data
 }
-async function start() {
+async function start(expected = 'active', fixture) {
   server = spawn(opencode, ['serve', '--hostname', '127.0.0.1', '--port', '0'], {
     cwd: home,
     env,
@@ -125,12 +127,13 @@ async function start() {
   }
   assert.ok(address)
   for (let i = 0; i < 100; i++) {
-    const plugin = (await api('plugin')).find((x) => x.id === 'crew')
-    if (plugin?.state.status === 'active') return
-    if (plugin?.state.status === 'failed') assert.fail(JSON.stringify(plugin))
+    const plugin = (await api('plugin')).find((x) => x.id === 'crew' || (fixture && x.source?.path === fixture))
+    const status = plugin?.state.status
+    if (status === expected) return plugin.state
+    if (status === 'active' || status === 'failed') assert.equal(status, expected, JSON.stringify(plugin))
     await delay(100)
   }
-  assert.fail('Crew did not activate')
+  assert.fail(`Crew did not reach plugin state ${expected}`)
 }
 const create = async (title, agent = 'crew-lead') =>
   (
@@ -169,6 +172,7 @@ const board = async (sessionID) =>
 const timeout = setTimeout(() => server?.kill('SIGKILL'), 90000)
 try {
   panelChecks()
+  const storage = storageFixture(root)
   mkdirSync(bin, { recursive: true })
   writeFileSync(
     join(bin, 'opencode'),
@@ -184,7 +188,7 @@ try {
   writeFileSync(
     config + '/opencode.json',
     JSON.stringify({
-      plugins: [resolve(import.meta.dirname, '..')],
+      plugins: [storage.plugin],
       model: 'fixture/local',
       permissions: [{ action: 'read', resource: 'private.txt', effect: 'deny' }],
       providers: {
@@ -204,6 +208,9 @@ try {
     }),
   )
   await start()
+  checkFreshStorage(storage)
+  const emptyLead = await create('Empty Crew board')
+  assert.deepEqual((await api('rpc/crew/board', { input: { sessionID: emptyLead } })).decisions, [])
   const agents = await api('agent')
   const role = (id) => agents.find((agent) => agent.id === id)
   for (const [name, legacy] of [
@@ -239,7 +246,7 @@ try {
   }
   const settings = async () => (await api('agent')).filter((a) => a.id.startsWith('crew-'))
   const remoteLead = async () => (await api('agent', undefined, other)).find((a) => a.id === 'crew-lead')
-  assert.deepEqual((await eventually(remoteLead)).model, role('crew-lead').model)
+  assert.deepEqual(await eventually(async () => (await remoteLead())?.model), role('crew-lead').model)
   const promptID = await create('Configure Crew prompt', 'reference')
   await api(`session/${promptID}/command`, { name: 'setup-crew', text: 'fixture' })
   await wait(promptID)
@@ -475,7 +482,7 @@ try {
   const currentConfig = JSON.parse(readFileSync(config + '/opencode.json', 'utf8'))
   writeFileSync(
     config + '/opencode.json',
-    JSON.stringify({ ...currentConfig, plugins: [...currentConfig.plugins, pstackFixture] }),
+    JSON.stringify({ ...currentConfig, plugins: [resolve(import.meta.dirname, '..'), pstackFixture] }),
   )
   await start()
   await eventually(async () =>
@@ -585,6 +592,7 @@ try {
   console.log('Verified nested dispatch, separate mains, projects, decoy and native child')
   await pendingChecks({ api, pending, board, a, first, wait })
   console.log('Verified cross-project question and permission lifecycle')
+  const retryDecision = await decisionChecks({ api, call, wait, a, b, first, second, decoy })
   await api(`session/${a}/compact`, {})
   await wait(a)
   assert.ok(
@@ -593,9 +601,17 @@ try {
   await verify()
   console.log('Verified compaction')
   await stop()
+  currentConfig.plugins = [storage.plugin, pstackFixture]
+  writeFileSync(config + '/opencode.json', JSON.stringify(currentConfig))
+  storage.configure({ remove: ['schemaVersion'] })
   await start()
+  const adopted = storage.read()
+  assert.deepEqual(adopted.after, adopted.original)
+  assert.deepEqual(adopted.after, { ...adopted.before, schemaVersion: 1 })
+  storage.configure({})
   await verify()
   await verifyPairs()
+  await retryDecision()
   console.log('Verified restart')
   const nested = await api('session', { parentID: child.id, title: 'Nested worker' })
   for (let i = 0; i < 51; i++) await api('session', { parentID: first, title: 'Another worker' })
@@ -642,6 +658,7 @@ try {
   assert.equal(fallbackSession.agent, 'crew-lead')
   assert.equal(fallbackSession.outcome, 'succeeded')
   console.log('Verified graceful fallback when default lead model is not enabled')
+  await storageChecks({ storage, start, stop, api, call, sessionID: b, ownerID: second })
 } finally {
   clearTimeout(timeout)
   await stop()
