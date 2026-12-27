@@ -165,6 +165,12 @@ pub struct DecisionInput {
     delivery: Option<str>
 }
 
+@derive(std.Json)
+pub struct MatchChoiceInput {
+    text: str
+    choices: Vec<str>
+}
+
 priv fn default_lead() -> str {
     "google/gemini-4-neon"
 }
@@ -486,6 +492,14 @@ priv fn valid_stored_decision(key: str, record: std.json.Cursor) -> bool fails {
     let actor = decision.field("actor")?.decode<Option<str>>()?
     let delivery = decision.field("delivery")?.decode<Option<str>>()?
     let prompt = record.field("prompt")?
+    let origin = decision.get_field("origin")?
+    let lead_origin = origin.is_some()
+    if origin is .Some(value) {
+        if value.as_str()? != "lead" || stage == "review" { return false }
+    }
+    if decision.get_field("chatMessageID")? is .Some(message) {
+        if actor != .Some("user") || stage != "answered" || !valid_prefixed_id(message.as_str()?, "msg_") { return false }
+    }
 
     if stage == "inbox" {
         prompt.as_null()?
@@ -500,6 +514,7 @@ priv fn valid_stored_decision(key: str, record: std.json.Cursor) -> bool fails {
     if stage != "answered" || !has_decision_text(basis) { return false }
     let .Some(index) = choice else { return false }
     let .Some(answered_by) = actor else { return false }
+    if lead_origin && answered_by != "user" { return false }
     index < choices.len() && ((answered_by == "lead" && revision == 2) || (answered_by == "user" && revision == 3))
 }
 
@@ -511,8 +526,9 @@ priv fn decide(input: DecisionInput) -> str {
         if input.stage == "inbox" && input.action == "answer" { return "answered" }
         return "reject"
     }
-    if input.stage == "new" && input.action == "ask" && input.revision == 0 && valid_decision_choices(input.choices) {
-        return "review"
+    if input.stage == "new" && input.revision == 0 && valid_decision_choices(input.choices) {
+        if input.action == "ask" { return "review" }
+        if input.action == "lead-ask" { return "inbox" }
     }
     if input.stage == "review" && input.action == "escalate" { return "inbox" }
     if input.action == "retry" && (input.stage == "review" || input.stage == "answered") {
@@ -521,6 +537,40 @@ priv fn decide(input: DecisionInput) -> str {
         }
     }
     "reject"
+}
+
+priv fn normalize_choice_reply(text: str) -> str {
+    let trimmed = text.trim()
+    if trimmed.ends_with(".") || trimmed.ends_with("!") {
+        return std.text.ascii_lower_str(trimmed[..trimmed.len() - 1].trim())
+    }
+    std.text.ascii_lower_str(trimmed)
+}
+
+priv fn match_choice(input: MatchChoiceInput) -> Option<u64> {
+    let text = input.text.trim()
+    let disallowed: Vec<str> = ["?", "\"", "`", "“", "”", "«", "»", "\n", "\r", "\u{85}", "\u{2028}", "\u{2029}"]
+    for token in disallowed {
+        if text.contains(token) { return .None }
+    }
+    let reply = normalize_choice_reply(text)
+    let prefixes: Vec<str> = ["please use ", "i choose ", "no, let's ", "no, let’s "]
+    let candidates: Vec<str> = [reply.clone()]
+    for prefix in prefixes {
+        if reply.starts_with(prefix) { candidates.push(reply[prefix.len()..].trim()) }
+    }
+    let suffix = " please"
+    if reply.ends_with(suffix) { candidates.push(reply[..reply.len() - suffix.len()].trim()) }
+
+    let found: Option<u64> = .None
+    for i in 0..input.choices.len() {
+        let label = normalize_choice_reply(input.choices[i])
+        if label.is_empty() || label.starts_with("'") || label.ends_with("'") ||
+            label.starts_with("‘") || label.ends_with("’") || !candidates.contains(label) { continue }
+        if found.is_some() { return .None }
+        found = .Some(i)
+    }
+    found
 }
 
 priv fn node_has_pending(node: RawNode) -> bool {
@@ -792,4 +842,15 @@ pub fn crew_valid_stored_decision(input: [u8]) -> i32 {
     } catch {
         std.json.Bad { .. } => 0
     }
+}
+
+@export("crew_match_choice")
+pub fn crew_match_choice(input: [u8], mut out: [u8]) -> u64 {
+    let result = try {
+        let value = std.json.decode_bytes<MatchChoiceInput>(input)?
+        match_choice(value)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+    write_out(mut out, std.json.encode(result))
 }

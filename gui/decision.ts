@@ -8,6 +8,8 @@ export type Decision = {
   stage: 'review' | 'inbox' | 'answered'
   choice: number | null
   basis: string
+  origin?: 'lead'
+  chatMessageID?: string
   actor: 'lead' | 'user' | null
   delivery: 'queued' | 'delivered' | 'failed' | 'uncertain' | null
 }

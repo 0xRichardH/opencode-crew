@@ -13,11 +13,13 @@ Crew registers its own agents and command from the bundled [prompts](prompts/). 
 
 ## Answer a Crew decision
 
-In a `crew-lead` thread, open `/crew`. **Inbox** shows single-choice questions that the lead escalated. Choose an option, check the assignment and answer, then click **Confirm answer**. Cancel leaves the question open. A choice the lead can settle within the brief goes straight to the coordinator and stays out of Inbox.
+In a `crew-lead` thread, open `/crew`. **Inbox** shows single-choice questions the lead opens for an assignment or escalates after coordinator review. Choose an option, check the assignment and answer, then click **Confirm answer**. Cancel leaves the question open. A choice the lead can settle within the brief goes straight to the coordinator and stays out of Inbox.
 
 Expand **Decision delivery** to see the lead's basis, selected answer and delivery status. **Delivered** means the host accepted the matching prompt for the destination session. It says nothing about whether the agent read it or completed the work. If delivery fails, restore the linked session and its original role, then choose **Retry delivery** and confirm. For an unconfirmed or uncertain send, check the destination first. Retry reuses the stored message ID and text. A cancelled or removed host message could be sent again. Crew never retries in the background.
 
-**Work** shows native execution and pending requests. Open the owning session to answer a form or permission request. A panel choice cannot grant native permission. The panel count includes escalated choices and pending native requests. Free-form chat answers and `/crew-checkin` do not update decision records in this version.
+**Work** shows native execution and pending requests. Open the owning session to answer a form or permission request. A panel choice cannot grant native permission. The panel count includes open choices and pending native requests. `/crew-checkin` reads the same decision records without changing them.
+
+You can also reply in the lead chat with a unique option label, such as `Markdown` or `I choose Markdown.` When the lead submits that answer, Crew checks the current user message against the choices open when it arrived and again at submission. Ambiguous replies, forwarded messages and stale revisions leave the card open. Use the panel if the text does not match. The host treats ordinary API prompts like typed user messages. Keep server access private.
 
 ![Confirm a single choice in Crew Inbox alongside Work](docs/inbox.png)
 
@@ -34,6 +36,8 @@ return await tools.crew_report({
 ```
 
 The lead receives `ownerID`, `id` and `revision` in the review prompt. Pass them back to `tools.crew_report` with `action: 'resolve'`, a zero-based `choice` and a `basis`. If the user needs to decide, use `action: 'escalate'` and a `basis` without `choice`. Reusing an ID with different content fails. Use a new ID for a separate question. Refresh Crew if a submission is stale.
+
+For a new user decision, the lead calls `ask` with the coordinator’s `ownerID` in place of `sessionID`. For an explicit reply in lead chat, use `answer` with that owner, issue ID, returned revision and zero-based choice. Check `ok` and `delivery`. Crew stores the user message ID and sends the answer to the owner. Never send a parallel callback for that answer.
 
 ![Crew in an isolated Rune session with a running assignment, a pending question, and an expanded worker](docs/crew.png)
 

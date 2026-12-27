@@ -145,9 +145,9 @@ const create = async (title, agent = 'crew-lead') =>
     })
   ).id
 const wait = (id) => api(`experimental/session/${id}/wait`, {})
-async function call(id, marker, name, args) {
+async function call(id, marker, name, args, metadata) {
   pending.set(marker, { name, args })
-  await api(`session/${id}/prompt`, { text: marker })
+  await api(`session/${id}/prompt`, { text: marker, metadata })
   await wait(id)
   const history = await api(`session/${id}/message`)
   const result = history.flatMap((m) => m.content ?? []).find((p) => p.id === `call_${marker}`)
@@ -592,7 +592,7 @@ try {
   console.log('Verified nested dispatch, separate mains, projects, decoy and native child')
   await pendingChecks({ api, pending, board, a, first, wait })
   console.log('Verified cross-project question and permission lifecycle')
-  const retryDecision = await decisionChecks({ api, call, wait, a, b, first, second, decoy })
+  const retryDecision = await decisionChecks({ api, call, wait, a, b, first, second, decoy, other })
   await api(`session/${a}/compact`, {})
   await wait(a)
   assert.ok(

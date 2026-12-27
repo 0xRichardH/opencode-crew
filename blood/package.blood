@@ -11,6 +11,7 @@ Package {
         "crew_board",
         "crew_decide",
         "crew_valid_stored_decision",
+        "crew_match_choice",
         "crew_dispatch_hook",
         "crew_dispatch_accept",
         "crew_dispatch_key",
