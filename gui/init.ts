@@ -102,7 +102,7 @@ export default plugin.defineWindow((ctx) => {
       )
       if (inFlight !== run || !isCurrent(route)) return
       const active = activity.ok ? (activity.json?.data ?? null) : null
-      const decisions = output.decisions.filter((decision) => decision.sessionID === route.id)
+      const decisions = output.decisions.filter((decision) => decision.sessionID === route.id && decision.stage !== 'handled')
       snapshot = {
         roots: sortRoots(loaded, active),
         active,
@@ -162,7 +162,7 @@ export default plugin.defineWindow((ctx) => {
 
   function choose(route: Route, selection: DecisionSelection) {
     if (!isCurrent(route) || !snapshot || interaction?.phase === 'sending') return
-    const decisions = selection.action.action === 'answer' ? snapshot.inbox : snapshot.delivery
+    const decisions = selection.action.action === 'retry' ? snapshot.delivery : snapshot.inbox
     if (!decisions.some((decision) => matchesDecision(selection, decision))) return
     interaction = { phase: 'confirm', selection }
     actionError = undefined
@@ -189,8 +189,9 @@ export default plugin.defineWindow((ctx) => {
         { directory: session.directory, server: session.serverId, timeout: 10 },
       )
       if (!isCurrent(route)) return
-      if (response.ok && response.json?.output?.ok) deliveryOpen = true
-      else actionError = response.json?.output?.error || 'Crew could not confirm the action. Check the refreshed board.'
+      if (!response.ok || !response.json?.output?.ok) {
+        actionError = response.json?.output?.error || 'Crew could not confirm the action. Check the refreshed board.'
+      } else if (selection.action.action !== 'mark') deliveryOpen = true
     } catch {
       if (isCurrent(route)) actionError = 'Crew could not confirm the action. Check the refreshed board.'
     } finally {

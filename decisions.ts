@@ -17,7 +17,7 @@ type Request = {
   ownerID: string
   id: string
   revision: number
-  action: 'ask' | 'resolve' | 'escalate' | 'answer' | 'retry'
+  action: 'ask' | 'resolve' | 'escalate' | 'answer' | 'mark' | 'retry'
   question?: string
   choices?: string[]
   choice?: number
@@ -35,7 +35,7 @@ const fields = {
 export const decisionMethod = {
   input: {
     type: 'object',
-    properties: { ...fields, action: { type: 'string', enum: ['answer', 'retry'] } },
+    properties: { ...fields, action: { type: 'string', enum: ['answer', 'mark', 'retry'] } },
     required: ['sessionID', 'ownerID', 'id', 'revision', 'action'],
     additionalProperties: false,
   },
@@ -148,7 +148,15 @@ export async function registerDecisions(ctx: Plugin.Context, notify: () => Promi
       if (action === 'answer' && source && !chatMessageID)
         return reject('No unique current chat answer. Leave the choice open for confirmation in Crew.')
       let record: DecisionRecord
-      if (stage === 'retry') {
+      if (stage === 'handled') {
+        if (source || !previous) return reject('Only an Inbox card can be marked as done.')
+        record = {
+          ...previous,
+          decision: { ...previous.decision, stage, actor: 'user', revision: revision + 1 },
+          updated: Date.now(),
+          prompt: null,
+        }
+      } else if (stage === 'retry') {
         if (!previous?.prompt) return reject('No delivery to retry')
         record = previous
       } else {
@@ -182,7 +190,11 @@ export async function registerDecisions(ctx: Plugin.Context, notify: () => Promi
       }
       const d = record.decision
       if (stage === 'retry') d.delivery = 'queued'
-      await ctx.storage.set(key, record)
+      try {
+        await ctx.storage.set(key, record)
+      } catch {
+        return reject('Crew could not save this change. Refresh the board before trying again.')
+      }
       if (record.prompt) {
         const review = d.stage === 'review'
         const target = review ? sessionID : ownerID
@@ -237,7 +249,7 @@ export async function registerDecisions(ctx: Plugin.Context, notify: () => Promi
   return {
     async decision(input: unknown) {
       const request = input as Request
-      if (request.action !== 'answer' && request.action !== 'retry') return reject('Unknown panel action')
+      if (!['answer', 'mark', 'retry'].includes(request.action)) return reject('Unknown panel action')
       const result = await update(request)
       return result.ok ? { ok: true } : result
     },

@@ -26,14 +26,19 @@ export function decisionCard(decision: Decision, owner: string, lead: string, co
   const { interaction, choose, confirm, cancel } = controls
   const selection = interaction && matchesDecision(interaction.selection, decision) ? interaction.selection : undefined
   const choice = selection?.action.action === 'answer' ? selection.action.choice : null
+  const marking = selection?.action.action === 'mark'
   const sending = interaction?.phase === 'sending'
   const inbox = decision.stage === 'inbox'
   const review = decision.stage === 'review'
   const destination = review ? lead : owner
   const answer = decision.choice === null ? null : decision.choices[decision.choice]
-  const confirmCopy = choice === null
-    ? `Retry delivery to ${destination}.`
-    : `Record “${decision.choices[choice]}” and send it to ${destination}.`
+  const secondaryAction = inbox ? 'mark' : canRetry(decision) ? 'retry' : undefined
+  const secondaryLabel = inbox ? 'Mark as done' : 'Retry delivery'
+  const confirmCopy = marking
+    ? 'Already answered elsewhere? This clears only this request and sends nothing.'
+    : choice === null
+      ? `Retry delivery to ${destination}.`
+      : `Record “${decision.choices[choice]}” and send it to ${destination}.`
 
   return ui.col({ key: decisionKey(decision), w: 'full', minW: 0, px: 8, py: 7, gap: 5 }, [
     ui.text(decision.question, { size: 13, weight: 'medium', color: 'text-strong', wrap: true, help: decision.id }),
@@ -58,17 +63,17 @@ export function decisionCard(decision: Decision, owner: string, lead: string, co
         onChange: () => choose({ decision, action: { action: 'answer', choice: index } }),
       })),
     ),
-    canRetry(decision) && !selection && ui.row({ align: 'center' }, [
+    secondaryAction && secondaryAction !== selection?.action.action && ui.row({ align: 'center' }, [
       ui.button({
-        text: 'Retry delivery',
+        text: secondaryLabel,
         variant: 'outline',
         size: 'small',
         disabled: sending,
-        onPress: () => choose({ decision, action: { action: 'retry' } }),
+        onPress: () => choose({ decision, action: { action: secondaryAction } }),
       }),
     ]),
     selection && ui.col({ w: 'full', minW: 0, pad: 8, gap: 6, radius: 6, fill: 'bg-weak' }, [
-      ui.text(confirmCopy, { size: 12, wrap: true, help: review ? decision.sessionID : decision.ownerID }),
+      ui.text(confirmCopy, { size: 12, wrap: true, help: marking ? undefined : review ? decision.sessionID : decision.ownerID }),
       selection.action.action === 'retry' && decision.delivery !== 'failed' &&
         ui.text('Delivery has no receipt. Retrying may repeat the message.', {
           size: 12,
@@ -77,7 +82,7 @@ export function decisionCard(decision: Decision, owner: string, lead: string, co
         }),
       ui.row({ gap: 6 }, [
         ui.button({
-          text: choice === null ? 'Confirm retry' : 'Confirm answer',
+          text: marking ? secondaryLabel : choice === null ? 'Confirm retry' : 'Confirm answer',
           size: 'small',
           variant: 'primary',
           loading: sending,

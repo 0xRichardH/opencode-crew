@@ -501,6 +501,10 @@ priv fn valid_stored_decision(key: str, record: std.json.Cursor) -> bool fails {
         if actor != .Some("user") || stage != "answered" || !valid_prefixed_id(message.as_str()?, "msg_") { return false }
     }
 
+    if stage == "handled" {
+        prompt.as_null()?
+        return revision == 3 && has_decision_text(basis) && choice.is_none() && actor == .Some("user") && delivery.is_none()
+    }
     if stage == "inbox" {
         prompt.as_null()?
         return revision == 2 && has_decision_text(basis) && choice.is_none() && actor.is_none() && delivery.is_none()
@@ -530,6 +534,7 @@ priv fn decide(input: DecisionInput) -> str {
         if input.action == "ask" { return "review" }
         if input.action == "lead-ask" { return "inbox" }
     }
+    if input.stage == "inbox" && input.revision == 2 && input.action == "mark" { return "handled" }
     if input.stage == "review" && input.action == "escalate" { return "inbox" }
     if input.action == "retry" && (input.stage == "review" || input.stage == "answered") {
         if input.delivery is .Some(status) {

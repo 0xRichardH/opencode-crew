@@ -258,3 +258,86 @@ return { opened: JSON.parse(opened), answered: JSON.parse(answered) }`,
     console.log('Verified direct lead Inbox, role and origin checks, explicit chat and panel answers, and source receipt')
   }
 }
+
+export async function markDecisionChecks({ api, call, wait, sessionID, ownerID, wrongSessionID, other }) {
+  const id = 'fixture-marked-decision'
+  const ask = {
+    action: 'ask', ownerID, id,
+    question: 'Which layout should the report use?', choices: ['Compact', 'Detailed'],
+  }
+  const report = (marker, input) => call(sessionID, marker, 'execute', {
+    code: `return await tools.crew_report(${JSON.stringify(input)})`,
+  })
+  const board = async () => (await api('rpc/crew/board', { input: { sessionID } })).decisions
+  const mark = { sessionID, ownerID, id, revision: 2, action: 'mark' }
+  const rpc = (input, directory) => api('rpc/crew/decision', { input }, directory)
+  const rejected = async (input, directory) => {
+    const result = await rpc(input, directory).catch((error) => {
+      assert.match(error.message, /^rpc[/]crew[/]decision: 400 .*rpc\.invalid_input/)
+      return { ok: false }
+    })
+    assert.equal(result.ok, false, JSON.stringify(input))
+  }
+  const userMessages = async (session) => {
+    await wait(session)
+    return (await api(`session/${session}/message`)).filter((message) => message.type === 'user')
+  }
+
+  assert.equal(JSON.parse(await report('open-to-mark', ask)).ok, true)
+  const [pending] = await board()
+  assert.equal(pending.stage, 'inbox')
+  assert.equal(pending.revision, 2)
+  assert.match(await report('attempt-tool-mark', mark), /Invalid arguments for tool "crew_report":\s*- action:/)
+  await rejected({ ...mark, sessionID: wrongSessionID })
+  await rejected(mark, other)
+  await rejected({ ...mark, revision: 1 })
+  await rejected({ ...mark, choice: 0 })
+  assert.deepEqual(await board(), [pending])
+
+  const before = await Promise.all([userMessages(sessionID), userMessages(ownerID)])
+  assert.equal((await rpc(mark)).ok, true)
+  const handled = {
+    ...pending, stage: 'handled', revision: 3, actor: 'user', choice: null, delivery: null,
+  }
+  const markedBoard = await board()
+  assert.deepEqual(markedBoard, [handled])
+  assert.equal(Object.hasOwn(markedBoard[0], 'chatMessageID'), false)
+  await rejected(mark)
+  await rejected({ ...mark, revision: 3 })
+  await rejected({ ...mark, revision: 3, action: 'retry' })
+  await rejected({ ...mark, revision: 3, action: 'answer', choice: 0 })
+  assert.deepEqual(await Promise.all([userMessages(sessionID), userMessages(ownerID)]), before)
+
+  const repeated = JSON.parse(await report('repeat-marked-question', ask))
+  assert.equal(repeated.ok, true)
+  assert.equal(repeated.stage, 'handled')
+  assert.equal(repeated.revision, 3)
+  const renewedID = `${id}-renewed`
+  assert.equal(JSON.parse(await report('renew-marked-question', { ...ask, id: renewedID })).ok, true)
+  const renewed = { ...pending, id: renewedID }
+  assert.deepEqual(await board(), [handled, renewed])
+  console.log('Verified Mark, rejected transitions, unchanged chat and renewal under a new ID')
+
+  return async (records) => {
+    const record = records[`messages/${sessionID}/${ownerID}/${id}`]
+    assert.equal(record.prompt, null)
+    assert.deepEqual(record.decision, handled)
+    assert.deepEqual(await board(), [handled, renewed])
+    const renewedMark = { ...mark, id: renewedID }
+    const [marked, answered] = await Promise.all([
+      rpc(renewedMark), rpc({ ...renewedMark, action: 'answer', choice: 1 }),
+    ])
+    assert.equal([marked, answered].filter((result) => result.ok).length, 1)
+    assert.deepEqual(await board(), [handled, {
+      ...renewed,
+      stage: marked.ok ? 'handled' : 'answered',
+      revision: 3,
+      actor: 'user',
+      choice: marked.ok ? null : 1,
+      delivery: marked.ok ? null : 'delivered',
+    }])
+    const receipts = (await userMessages(ownerID)).filter((message) => message.text.includes(renewedID))
+    assert.equal(receipts.length, marked.ok ? 0 : 1)
+    console.log('Verified Mark persists through restart, adoption and check-in, and races safely with Answer')
+  }
+}

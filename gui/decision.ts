@@ -5,7 +5,7 @@ export type Decision = {
   revision: number
   question: string
   choices: string[]
-  stage: 'review' | 'inbox' | 'answered'
+  stage: 'review' | 'inbox' | 'answered' | 'handled'
   choice: number | null
   basis: string
   origin?: 'lead'
@@ -14,7 +14,7 @@ export type Decision = {
   delivery: 'queued' | 'delivered' | 'failed' | 'uncertain' | null
 }
 
-export type DecisionAction = { action: 'answer'; choice: number } | { action: 'retry' }
+export type DecisionAction = { action: 'answer'; choice: number } | { action: 'retry' } | { action: 'mark' }
 
 export type DecisionSelection = { decision: Decision; action: DecisionAction }
 
@@ -28,14 +28,15 @@ export function decisionKey(decision: Decision) {
 }
 
 export function canRetry(decision: Decision) {
-  return decision.stage !== 'inbox' && decision.delivery !== null && decision.delivery !== 'delivered'
+  return (decision.stage === 'review' || decision.stage === 'answered') &&
+    decision.delivery !== null && decision.delivery !== 'delivered'
 }
 
 export function matchesDecision(selection: DecisionSelection, decision: Decision) {
   return (
     decisionKey(selection.decision) === decisionKey(decision) &&
-    (selection.action.action === 'answer'
-      ? decision.stage === 'inbox'
-      : canRetry(decision) && selection.decision.delivery === decision.delivery)
+    (selection.action.action === 'retry'
+      ? canRetry(decision) && selection.decision.delivery === decision.delivery
+      : decision.stage === 'inbox')
   )
 }

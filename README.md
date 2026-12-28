@@ -15,6 +15,8 @@ Crew registers its own agents and command from the bundled [prompts](prompts/). 
 
 In a `crew-lead` thread, open `/crew`. **Inbox** shows single-choice questions the lead opens for an assignment or escalates after coordinator review. Choose an option, check the assignment and answer, then click **Confirm answer**. Cancel leaves the question open. A choice the lead can settle within the brief goes straight to the coordinator and stays out of Inbox.
 
+If you already answered elsewhere, click **Mark as done** on that question and confirm. You can leave every option unselected. Crew removes only that request from Inbox and future check-ins. It records a manual acknowledgement and sends nothing. The assignment stays open. Required forms, permissions and verification of external work still apply.
+
 Expand **Decision delivery** to see the lead's basis, selected answer and delivery status. **Delivered** means the host accepted the matching prompt for the destination session. It says nothing about whether the agent read it or completed the work. If delivery fails, restore the linked session and its original role, then choose **Retry delivery** and confirm. For an unconfirmed or uncertain send, check the destination first. Retry reuses the stored message ID and text. A cancelled or removed host message could be sent again. Crew never retries in the background.
 
 **Work** shows native execution and pending requests. Open the owning session to answer a form or permission request. A panel choice cannot grant native permission. The panel count includes open choices and pending native requests. `/crew-checkin` reads the same decision records without changing them.
@@ -35,7 +37,7 @@ return await tools.crew_report({
 })
 ```
 
-The lead receives `ownerID`, `id` and `revision` in the review prompt. Pass them back to `tools.crew_report` with `action: 'resolve'`, a zero-based `choice` and a `basis`. If the user needs to decide, use `action: 'escalate'` and a `basis` without `choice`. Reusing an ID with different content fails. Use a new ID for a separate question. Refresh Crew if a submission is stale.
+The lead receives `ownerID`, `id` and `revision` in the review prompt. Pass them back to `tools.crew_report` with `action: 'resolve'`, a zero-based `choice` and a `basis`. If the user needs to decide, use `action: 'escalate'` and a `basis` without `choice`. Reusing an ID with different content fails. Repeating a manually handled request returns `handled` without an answer, approval or delivery. Use a fresh ID when changed circumstances genuinely require a new decision. Refresh Crew if a submission is stale.
 
 For a new user decision, the lead calls `ask` with the coordinator’s `ownerID` in place of `sessionID`. For an explicit reply in lead chat, use `answer` with that owner, issue ID, returned revision and zero-based choice. Check `ok` and `delivery`. Crew stores the user message ID and sends the answer to the owner. Never send a parallel callback for that answer.
 
@@ -70,7 +72,7 @@ The board RPC leaves permission counts unknown. Rune reads them from each linked
 
 Crew checks OpenCode plugin storage before registering its tools, commands, hooks and board. The integer `schemaVersion` belongs to storage. It is independent of the package version, board RPC and decision revisions.
 
-On a fresh install or when the marker is absent or zero, Crew validates the saved model choices, dispatch links and any Inbox records. The only write is `schemaVersion = 1`. Crew leaves existing keys and values in place, including pending prompts, delivery failures and message IDs. It sends no prompts and needs no model or network connection for this step. A current store skips migration.
+On a fresh install or when the marker is absent or zero, Crew validates the saved model choices, dispatch links and any Inbox records. The only write is `schemaVersion = 1`. Crew leaves existing keys and values in place, including pending prompts, delivery failures and message IDs. It sends no prompts and needs no model or network connection for this step. A current store skips migration. Manual handling keeps the original question and source under the same key. The terminal `handled` record has a user actor and timestamp with no selected option, outgoing prompt or delivery status. Earlier clients may show these records as unknown deliveries.
 
 If startup stops during adoption, retry once storage is available. If the plugin reports an invalid record or marker, preserve the store and repair or restore that entry before restarting. If the version is newer, use a Crew build that supports it. Never lower the version manually. Check the Crew entry in `opencode api get /api/plugin` for startup errors.
 

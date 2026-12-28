@@ -20,7 +20,7 @@ export default {
   ...crew,
   async setup(ctx) {
     const { storage } = ctx
-    const { set = {}, remove = [], failWrite = false } = JSON.parse(readFileSync(${JSON.stringify(scenario)}, 'utf8'))
+    const { set = {}, remove = [], failWrite = false, failKey } = JSON.parse(readFileSync(${JSON.stringify(scenario)}, 'utf8'))
     async function scan() {
       const entries = []
       let after
@@ -38,13 +38,14 @@ export default {
     let writeFailed = false
     const failingStorage = {
       ...storage,
-      async set() {
+      async set(key, value) {
+        if (!failWrite && (key !== failKey || writeFailed)) return storage.set(key, value)
         writeFailed = true
         throw new Error('Crew storage fixture write failed')
       },
     }
     try {
-      return await crew.setup(failWrite ? { ...ctx, storage: failingStorage } : ctx)
+      return await crew.setup(failWrite || failKey ? { ...ctx, storage: failingStorage } : ctx)
     } finally {
       writeFileSync(${JSON.stringify(snapshot)}, JSON.stringify({ original, before, after: await scan(), writeFailed }))
     }
@@ -145,7 +146,7 @@ export async function storageChecks({ storage, start, stop, api, call, sessionID
       status: 'failed',
       writeFailed: true,
     },
-    { name: 'recovery after failed write', scenario: {}, before: records },
+    { name: 'recovery after failed write', scenario: { failKey: decisionKey }, before: records },
   ]) {
     const result = await restart(name, scenario, status)
     assert.deepEqual(result.before, before, name)
@@ -153,4 +154,12 @@ export async function storageChecks({ storage, start, stop, api, call, sessionID
     assert.equal(result.writeFailed, writeFailed, name)
   }
   console.log('Verified Crew storage migration, blocked setup on invalid storage, and recovery')
+
+  const mark = { sessionID, ownerID, id, revision: 2, action: 'mark' }
+  const submit = () => api('rpc/crew/decision', { input: mark })
+  assert.equal((await submit()).ok, false)
+  assert.deepEqual(await inbox(), decisions)
+  assert.equal((await submit()).ok, true)
+  assert.equal((await inbox()).find((item) => item.id === id)?.stage, 'handled')
+  console.log('Verified Mark reports save failure, keeps the decision in Inbox, and allows resubmission')
 }

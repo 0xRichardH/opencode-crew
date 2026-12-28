@@ -298,7 +298,7 @@ export function decide(
   choices: string[],
   choice: number | null,
   delivery: string | null,
-): 'review' | 'inbox' | 'answered' | 'retry' | 'reject' {
+): 'review' | 'inbox' | 'answered' | 'handled' | 'retry' | 'reject' {
   if (choice !== null && !Number.isSafeInteger(choice)) return 'reject'
   return callJson(wasm.crew_decide, { stage, revision, action, expected, choices, choice, delivery })
 }
