@@ -1,7 +1,7 @@
 import plugin from '@opencode/plugin'
 import ui from '@opencode/ui'
 import {
-  createBriefDraft, crewHeader, projectBrief, projectVersion, readBrief, type BriefDraft, type ProjectChange,
+  createBriefDraft, crewHeader, projectBrief, projectVersion, readBrief, type BriefDraft, type CrewTab, type ProjectChange,
 } from './header'
 import type { Handoff, Project } from './project'
 import { rows } from './rows'
@@ -23,15 +23,18 @@ function sameRoute(route: Route | null, session: Route | null) {
 const sessionKey = (route: Route) => JSON.stringify([route.serverId, route.id])
 
 export default plugin.defineWindow((ctx) => {
+  const system = ctx.GetService('System')
   const layout = ctx.GetService('Layout')
   const sessions = ctx.GetService('Sessions')
   const tabs = ctx.GetService('Tabs')
   const server = ctx.GetService('Server')
   const store = ctx.GetService('Store')
   const changed = ctx.CreateSignal<[]>()
+  const sectionFolds = new Map<string, boolean>()
   const collapsedBySession = new Map<string, Set<string>>()
   const expandedBySession = new Set<string>()
   const dismissed = store.SessionValue<boolean>('panel-dismissed', false)
+  let tab: CrewTab = 'threads'
   let current: Route | null = null
   let snapshot: Snapshot | undefined
   let failed = false
@@ -47,6 +50,7 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function reset(route: Route | null) {
+    tab = 'threads'
     current = route
     snapshot = undefined
     failed = false
@@ -311,30 +315,48 @@ export default plugin.defineWindow((ctx) => {
           : isLead
             ? 'No dispatches recorded yet.'
             : 'Open the lead thread that dispatched the work.'
-      const section = (name: string, count: number) => ui.row({ px: 8, py: 4, gap: 6, align: 'center' }, [
-        ui.text(name, { weight: 'semibold', size: 13, color: 'text-strong' }),
-        ui.badge({ text: String(count), variant: name === 'Needs you' ? 'warning' : 'subtle' }),
-      ])
-      const work = route && data?.roots.length && assignments
-        ? assignments.sections.filter((item) => item.count > 0).map((item) => ui.col({ key: item.name, gap: 2 }, [
-          section(item.name, item.count),
-          ...rows(item.rows, {
-            active: data.active,
-            collapsed: collapsedFor(route),
-            toggle: (id) => toggle(route, id),
-            open: (sessionId) => {
-              if (isCurrent(route)) tabs.Open({ sessionId, server: route.serverId })
-            },
-            width: props.width,
-            project: data.project,
-            handoffs: data.handoffs,
-          }),
-        ])) : [ui.text(message, { pad: 12, color: boardFailed ? 'status-danger' : 'text-weak', wrap: true })]
+      const waiting = assignments?.sections.find((item) => item.name === 'Needs you')?.count
+      const warnings = [pending && !pending.complete && 'Requests unknown', data && !data.active && 'Activity unknown']
+        .filter(Boolean).join(' · ')
+      const now = system.Now()
+      const work = tab === 'threads' && route && data && assignments?.sections.length
+        ? assignments.sections.map(({ name, count, rows: members, collapsed }) => {
+          const id = `${sessionKey(route)}:${name}`
+          const folded = sectionFolds.get(id) ?? collapsed
+          const toggleSection = () => {
+            if (!isCurrent(route)) return
+            sectionFolds.set(id, !folded)
+            changed.Fire()
+          }
+          const label = `${name === 'Needs you' ? 'Waiting on you' : name} · ${count}`
+          return ui.col({ key: name, w: 'full', gap: 2 }, [
+            ui.row({
+              role: 'button', label, onPress: toggleSection,
+              align: 'center', gap: 5, px: 8, py: 6, radius: 4, hover: 'surface-hover',
+            }, [
+              ui.text(label, { size: 13, color: 'text-weak', weight: 'medium' }),
+              ui.icon(folded ? 'chevron-right' : 'chevron-down', { size: 12, color: 'icon-weak' }),
+            ]),
+            ...(folded ? [] : rows(members, {
+              section: name, active: data.active, collapsed: collapsedFor(route), now,
+              toggle: (id) => toggle(route, id),
+              open: (sessionId) => {
+                if (isCurrent(route)) tabs.Open({ sessionId, server: route.serverId })
+              },
+              width: props.width, project: data.project, handoffs: data.handoffs,
+            })),
+          ])
+        }) : [ui.text(message, { pad: 12, color: boardFailed ? 'status-danger' : 'text-weak', wrap: true })]
       return ui.col({ w: 'full', h: 'full' }, [
-        crewHeader(data?.project?.title || session.title, data?.roots.length, pending, refreshing, refresh),
+        crewHeader(tab, (value) => {
+          if (!route || !isCurrent(route)) return
+          tab = value
+          changed.Fire()
+        }, waiting, refreshing, refresh),
         ui.box({ h: 1, fill: 'border-weak' }),
-        ui.col({ grow: 1, scrollY: true, px: 6, py: 6 }, [
-          route && data && (isLead || data.project) && projectBrief(data.project, {
+        !!warnings && ui.text(warnings, { px: 16, pt: 8, size: 12, color: 'status-warning', wrap: true }),
+        ui.col({ key: tab, grow: 1, scrollY: true, px: 8, py: 8, gap: 12 }, tab === 'context' && route && data
+          ? [isLead || data.project ? projectBrief(session.title, data.project, {
             draft, saving, error: projectError,
             edit: () => editBrief(route), cancel: () => cancelBrief(route), save: () => saveBrief(route),
             redraw: () => changed.Fire(),
@@ -343,26 +365,10 @@ export default plugin.defineWindow((ctx) => {
                 return updateProject(route, projectVersion(data.project), { archived: !data.project.archived })
               }
             },
-          }),
-          data?.roots.length ? ui.box({ h: 1, fill: 'border-weak', my: 3 }) : undefined,
-          ...work,
-        ]),
-        ui.box({ h: 1, fill: 'border-weak' }),
-        route && olderLabel &&
-          ui.row({ px: 8, pt: 4 }, [
-            ui.button({
-              text: olderLabel,
-              variant: 'ghost',
-              size: 'small',
-              onPress: () => toggleOlder(route),
-            }),
-          ]),
-        ui.text('Open a session to review its forms and permissions.', {
-          px: 14,
-          py: 10,
-          size: 12,
-          color: 'text-weak',
-          wrap: true,
+          }) : ui.text('Open the lead thread to view project context.', { pad: 12, wrap: true, color: 'text-weak' })]
+          : work),
+        tab === 'threads' && route && olderLabel && ui.button({
+          text: olderLabel, variant: 'ghost', size: 'small', onPress: () => toggleOlder(route),
         }),
       ])
     },

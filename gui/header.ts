@@ -1,6 +1,5 @@
 import ui from '@opencode/ui'
 import type { Pin, Project } from './project'
-import type { PendingCounts } from './row'
 
 export type ProjectChange = Partial<Pick<Project, 'goal' | 'instructions' | 'pins' | 'archived'>>
 type Brief = Pick<Project, 'goal' | 'instructions' | 'pins'>
@@ -40,35 +39,32 @@ export function readBrief(draft: BriefDraft): Brief | null {
   return { goal: draft.goal.Text(), instructions: draft.instructions.Text(), pins }
 }
 
+export type CrewTab = 'threads' | 'context'
+
 export function crewHeader(
-  title: string,
-  count: number | undefined,
-  pending: Pick<PendingCounts, 'total' | 'complete'> | undefined,
+  tab: CrewTab,
+  select: (tab: CrewTab) => void,
+  waiting: number | undefined,
   refreshing: boolean,
   refresh: () => void,
 ) {
-  return ui.col({ px: 14, py: 12, gap: 6 }, [
-    ui.row({ gap: 8, align: 'center' }, [
-      ui.col({ grow: 1, minW: 0, gap: 3 }, [
-        ui.text(title, { truncate: true, weight: 'semibold', size: 15, color: 'text-strong' }),
-        ui.text(count === undefined ? 'Assignments' : `${count} assignment${count === 1 ? '' : 's'}`, {
-          size: 12, color: 'text-weak',
-        }),
-      ]),
-      ui.iconButton({
-        icon: 'refresh',
-        label: refreshing ? 'Refreshing Crew' : 'Refresh Crew',
-        variant: 'ghost',
-        disabled: refreshing,
-        onPress: refresh,
-      }),
-    ]),
-    pending && (pending.total > 0 || !pending.complete) && ui.row({ gap: 6 }, [
-      pending.total > 0 && ui.badge({
-        text: `${pending.total} pending`, variant: 'warning', help: 'Native forms and permissions across all workers',
-      }),
-      !pending.complete && ui.badge({ text: 'requests unknown', variant: 'subtle' }),
-    ]),
+  return ui.row({ px: 12, py: 8, gap: 8, align: 'center' }, [
+    ui.tabs({
+      grow: 1,
+      items: [
+        { id: 'threads', label: 'Threads', badge: waiting ? String(waiting) : undefined },
+        { id: 'context', label: 'Context' },
+      ],
+      value: tab,
+      variant: 'underline',
+      onChange: ({ value }) => {
+        if (value === 'threads' || value === 'context') select(value)
+      },
+    }),
+    ui.iconButton({
+      icon: 'refresh', label: refreshing ? 'Refreshing Crew' : 'Refresh Crew',
+      variant: 'ghost', size: 'small', disabled: refreshing, onPress: refresh,
+    }),
   ])
 }
 
@@ -83,25 +79,21 @@ type BriefControls = {
   archive: () => void
 }
 
-export function projectBrief(project: Project | null, controls: BriefControls) {
+export function projectBrief(title: string, project: Project | null, controls: BriefControls) {
   const { draft, saving, error, edit, cancel, save, redraw, archive } = controls
   const version = projectVersion(project)
   const stale = draft && (draft.revision !== version.revision || draft.updatedAt !== version.updatedAt)
-  return ui.col({ w: 'full', px: 8, py: 6, gap: 6 }, [
+  return ui.col({ w: 'full', px: 8, py: 8, gap: 14 }, [
     ui.row({ gap: 8, align: 'center' }, [
-      ui.text(`Brief revision ${version.revision}`, { grow: 1, size: 12, color: 'text-weak' }),
+      ui.text(project?.title || title, { grow: 1, minW: 0, wrap: true, size: 16, weight: 'semibold', color: 'text-strong' }),
       !draft && ui.button({ text: 'Edit brief', variant: 'ghost', size: 'small', disabled: saving, onPress: edit }),
-      project && ui.button({
-        text: project.archived ? 'Unarchive' : 'Archive', variant: 'ghost', size: 'small',
-        disabled: saving || !!draft, onPress: archive,
-      }),
     ]),
     error && ui.text(error, { color: 'status-danger', size: 12, wrap: true }),
-    draft ? ui.col({ gap: 5 }, [
+    draft ? ui.col({ gap: 8 }, [
       ui.text('Goal', { size: 12, color: 'text-weak' }),
-      ui.field({ label: 'Goal', editor: draft.goal, multiline: true, readOnly: saving }),
+      ui.field({ w: 'full', label: 'Goal', editor: draft.goal, multiline: true, readOnly: saving }),
       ui.text('Instructions', { size: 12, color: 'text-weak' }),
-      ui.field({ label: 'Instructions', editor: draft.instructions, multiline: true, readOnly: saving }),
+      ui.field({ w: 'full', label: 'Instructions', editor: draft.instructions, multiline: true, readOnly: saving }),
       ui.text('Pins', { size: 12, color: 'text-weak' }),
       ...draft.pins.map((pin, index) => ui.col({ key: pin.key, gap: 4 }, [
         ui.row({ gap: 5, align: 'center' }, [
@@ -114,7 +106,7 @@ export function projectBrief(project: Project | null, controls: BriefControls) {
             },
           }),
         ]),
-        ui.field({ editor: pin.source, label: `Pin ${index + 1} source`, placeholder: 'Path or URL', readOnly: saving }),
+        ui.field({ w: 'full', editor: pin.source, label: `Pin ${index + 1} source`, placeholder: 'Path or URL', readOnly: saving }),
       ])),
       stale && ui.text('The saved brief changed. Close the editor and open the latest brief.', {
         size: 12, color: 'status-warning', wrap: true,
@@ -130,13 +122,26 @@ export function projectBrief(project: Project | null, controls: BriefControls) {
           },
         }),
       ]),
-    ]) : project && ui.col({ gap: 5 }, [
+    ]) : project && (project.goal || project.instructions || project.pins.length) ? ui.col({ gap: 16 }, [
       project.goal && briefText('Goal', project.goal),
       project.instructions && briefText('Instructions', project.instructions),
       project.pins.length > 0 && ui.col({ gap: 3 }, [
-        ui.text('Pins', { size: 12, color: 'text-weak' }),
-        ...project.pins.map(({ label, source }) => ui.text(`${label} · ${source}`, { size: 12, wrap: true })),
+        ui.text('Pinned references', { size: 12, color: 'text-weak' }),
+        ...project.pins.map(({ label, source }) => ui.row({ align: 'start', gap: 6, py: 3 }, [
+          ui.icon('file-document', { size: 15, color: 'icon-weak' }),
+          ui.col({ grow: 1, minW: 0, gap: 2 }, [
+            ui.text(label, { size: 13, weight: 'medium', wrap: true }),
+            ui.text(source, { size: 12, color: 'text-weak', wrap: true }),
+          ]),
+        ])),
       ]),
+    ]) : ui.text('Edit the brief to add a goal, instructions or pinned references.', { wrap: true, color: 'text-weak', size: 13 }),
+    project && !draft && ui.row({ gap: 8, align: 'center' }, [
+      ui.text(`Brief revision ${version.revision}`, { grow: 1, size: 12, color: 'text-weak' }),
+      ui.button({
+        text: project.archived ? 'Unarchive' : 'Archive', variant: 'ghost', size: 'small',
+        disabled: saving, onPress: archive,
+      }),
     ]),
   ])
 }
@@ -144,6 +149,6 @@ export function projectBrief(project: Project | null, controls: BriefControls) {
 function briefText(label: string, value: string) {
   return ui.col({ gap: 2 }, [
     ui.text(label, { size: 12, color: 'text-weak' }),
-    ui.text(value, { size: 12, wrap: true }),
+    ui.text(value, { size: 14, wrap: true }),
   ])
 }

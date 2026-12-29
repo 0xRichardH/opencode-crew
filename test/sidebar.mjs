@@ -2,10 +2,15 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 
 export async function sidebarChecks() {
+  const ui = `export default new Proxy({}, {
+    get: (_, kind) => (first, second) => ['text', 'icon'].includes(kind)
+      ? { kind, content: first, props: second }
+      : { kind, props: first, children: second },
+  })`
   const hooks = registerHooks({
     resolve(name, context, next) {
       if (name === '@opencode/ui') return {
-        url: 'data:text/javascript,export default new Proxy({}, { get: (_, kind) => (props, children) => ({kind, props, children}) })',
+        url: `data:text/javascript,${encodeURIComponent(ui)}`,
         shortCircuit: true,
       }
       return next(['./row', './panel'].includes(name) ? `${name}.ts` : name, context)
@@ -13,18 +18,26 @@ export async function sidebarChecks() {
   })
   const tasks = []
   const opened = []
+  const listed = []
   const first = Promise.withResolvers()
   const blocked = Promise.withResolvers()
   let slot
   let missing = false
+  let needsYou = true
   let working = false
+  let activityUnavailable = false
+  let boardUnavailable = false
+  let archived = true
+  let archiveBlocked
   const signal = { Connect() {}, Fire() {}, Version() {} }
   const server = {
     Connected: signal,
     OnEvent: () => signal,
     async RequestAsync(method, path, body, options) {
       assert.equal(method, 'GET')
-      if (path === '/api/session/active') return { ok: true, json: { data: working ? { ses_worker: {} } : {} } }
+      if (path === '/api/session/active') {
+        return { ok: !activityUnavailable, json: { data: working ? { ses_worker: {} } : {} } }
+      }
       if (path.endsWith('/permission')) {
         assert.equal(options.directory, '/worker')
         return { ok: false }
@@ -36,21 +49,37 @@ export async function sidebarChecks() {
       const project = { title: options.directory, revision: 2, updatedAt: 5 }
       if (method === 'board') {
         assert.equal(input.includeOlder, true)
-        const roots = [{ id: 'ses_owner', directory: '/worker', forms: 1, permissions: null, children: [] }]
+        if (boardUnavailable) return { ok: false }
+        const roots = needsYou ? [{ id: 'ses_owner', directory: '/worker', forms: 1, permissions: null, children: [] }] : []
         if (working) roots.push({
           id: 'ses_running', directory: '/worker', forms: 0, permissions: 0,
           children: [{ id: 'ses_worker', directory: '/worker', forms: 0, permissions: 0, children: [] }],
         })
         return { ok: true, json: { output: { project, roots, handoffs: {} } } }
       }
+      if (method === 'project') {
+        assert.equal(options.server, 'two')
+        assert.equal(options.directory, '/b')
+        assert.deepEqual(input, { sessionID: 'ses_archive', revision: 2, updatedAt: 5, archived: false })
+        archived = false
+        return { ok: true, json: { output: { ok: true } } }
+      }
       assert.equal(method, 'projects')
       assert.equal(input.directory, options.directory)
+      listed.push({ ...input, server: options.server })
       if (input.directory === '/a') {
         first.resolve()
         await blocked.promise
       }
+      if (input.archived && archiveBlocked) await archiveBlocked.promise
+      const archive = { project: { ...project, title: 'Archived project' }, sessionID: 'ses_archive', available: true }
+      if (input.archived) {
+        const items = archived && !input.after ? [archive] : []
+        return { ok: true, json: { output: { items, next: items[0]?.sessionID } } }
+      }
       const items = [{ project, sessionID: 'ses_beta', available: !missing }]
       if (input.after) return { ok: true, json: { output: { items: [] } } }
+      if (!archived) items.push(archive)
       return { ok: true, json: { output: { items, next: 'ses_beta' } } }
     },
   }
@@ -74,32 +103,99 @@ export async function sidebarChecks() {
     await tasks.shift()()
     blocked.resolve()
     await late
-    const view = JSON.stringify(current())
-    assert.doesNotMatch(view, /"\/a"/)
-    assert.match(view, /Needs you 1 · Working 0 · Review 0 · Unknown 0/)
-    assert.match(view, /requests unknown/i)
-    const entry = () => current().children.find((node) => node?.props?.key === 'ses_beta').children[0].props
-    const page = (label) => current().children.at(-1).children.find((node) => node?.props?.text === label).props.onPress()
-    assert.doesNotMatch(view, /status-active/)
+    function nodes(node) {
+      if (!node) return []
+      return [node, ...(Array.isArray(node.children) ? node.children.flatMap(nodes) : [])]
+    }
+    const content = (value, tree = current()) => nodes(tree).find((node) => node.content === value)
+    const control = (label, tree = current()) => nodes(tree).find((node) => node.props?.text === label)
+    const archive = () => nodes(current()).find((node) => node.props?.title === 'Archive')
+    const entry = () => nodes(current()).find((node) => node.props?.key === 'ses_beta')
+    const refresh = () => nodes(current()).find((node) => node.props?.label === 'Refresh projects')
+    const indicator = (label) => nodes(entry()).find((node) => node.props?.help === label)
+    const page = (label, tree) => control(label, tree).props.onPress()
+    assert.equal(content('/a'), undefined)
+    assert.ok(content('Projects'))
+    assert.equal(refresh().props.variant, 'ghost')
+    assert.equal(archive().props.open, false)
+    assert.equal(listed.some((call) => call.archived), false)
+    assert.equal(entry().kind, 'row')
+    assert.equal(content('/b', entry()).props.size, 13)
+    assert.equal(content('/b', entry()).props.truncate, true)
+    assert.ok(indicator('Needs you 1'))
+    assert.ok(content('1', indicator('Needs you 1')))
+    assert.equal(indicator('Requests unknown').content, 'warning')
+    assert.equal(content('status-active', entry()), undefined)
     working = true
     page('Next page')
     await tasks.shift()()
-    assert.match(JSON.stringify(current()), /No projects/)
+    assert.ok(content('No projects'))
     page('First page')
     await tasks.shift()()
-    const busy = JSON.stringify(current())
-    assert.match(busy, /status-active/)
-    assert.match(busy, /Working 1/)
-    assert.match(busy, /Needs you 1/)
-    assert.match(busy, /requests unknown/i)
-    await entry().onPress()
+    assert.ok(indicator('Working 1'))
+    assert.ok(content('status-active', indicator('Working 1')))
+    assert.ok(content('1', indicator('Working 1')))
+    assert.ok(indicator('Needs you 1'))
+    assert.equal(indicator('Requests unknown').content, 'warning')
+    activityUnavailable = true
+    await refresh().props.onPress()
+    assert.ok(indicator('Requests unknown · Activity unknown'))
+    assert.equal(content('status-active', entry()), undefined)
+    activityUnavailable = false
+    boardUnavailable = true
+    await refresh().props.onPress()
+    assert.ok(indicator('Counts unavailable'))
+    assert.equal(content('status-active', entry()), undefined)
+    boardUnavailable = false
+    working = false
+    needsYou = false
+    await refresh().props.onPress()
+    assert.deepEqual(entry().children.filter(Boolean).map((node) => node.content), ['/b'])
+    await entry().props.onPress()
     assert.deepEqual(opened, [{ server: 'two', sessionId: 'ses_beta' }])
     missing = true
-    await entry().onPress()
+    await entry().props.onPress()
     assert.equal(opened.length, 1)
-    assert.match(JSON.stringify(current()), /Unavailable/)
-    assert.equal(entry().onPress, undefined)
-    console.log('Verified sidebar scope, late server and directory results, partial counts and exact lead navigation')
+    assert.ok(indicator('Unavailable'))
+    assert.equal(entry().props.onPress, undefined)
+
+    const pendingArchive = Promise.withResolvers()
+    archiveBlocked = pendingArchive
+    archive().props.onToggle({ open: true })
+    const lateArchive = tasks.shift()()
+    archive().props.onToggle({ open: false })
+    assert.ok(entry())
+    assert.equal(content('Archived project'), undefined)
+    archiveBlocked = undefined
+    archive().props.onToggle({ open: true })
+    await tasks.shift()()
+    assert.ok(content('Archived project', archive()))
+    assert.equal(current().children.at(-1).props.title, 'Archive')
+    page('Next page', archive())
+    await tasks.shift()()
+    pendingArchive.resolve()
+    await lateArchive
+    assert.ok(entry())
+    assert.ok(content('No archived projects', archive()))
+    assert.deepEqual(listed.at(-1), { directory: '/b', archived: true, after: 'ses_archive', server: 'two' })
+    page('First page', archive())
+    await tasks.shift()()
+    const activePage = () => current().children.find((node) => content('/b', node))
+    page('Next page', activePage())
+    await tasks.shift()()
+    assert.ok(content('Archived project', archive()))
+    assert.ok(content('No projects'))
+    assert.deepEqual(listed.at(-1), { directory: '/b', archived: false, after: 'ses_beta', server: 'two' })
+    page('First page')
+    await tasks.shift()()
+    const restore = nodes(archive()).find((node) => node.props?.label === 'Unarchive Archived project')
+    assert.equal(restore.kind, 'iconButton')
+    await restore.props.onPress()
+    assert.ok(content('No archived projects', archive()))
+    assert.ok(content('Archived project', activePage()))
+    render('one', '/b')
+    assert.equal(nodes(render('one', '/b')).find((node) => node.props?.title === 'Archive').props.open, false)
+    console.log('Verified sidebar status indicators, exact lead navigation, scope races, Archive paging and unarchive')
   } finally {
     hooks.deregister()
     delete globalThis.task

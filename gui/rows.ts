@@ -1,14 +1,17 @@
 import ui from '@opencode/ui'
 import type { Handoff, Project } from './project'
-import { countPending, currentHandoff, rowActivity, rowStatus, type Activity, type Row } from './row'
+import { countPending, currentHandoff, latestUpdated, rowActivity, rowStatus, type Activity, type Group, type Row } from './row'
 
-function pending(count: number | null, label: string) {
-  if (!count) return null
-  return ui.badge({
-    text: `${count} ${label}${count === 1 ? '' : 's'}`,
-    variant: 'warning',
-    help: 'Open this session to review',
-  })
+function age(now: number, updated: number) {
+  const minutes = Math.floor((now - updated) / 60000)
+  if (minutes < 1) return 'now'
+  if (minutes < 60) return `${minutes}m`
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`
+  return `${Math.floor(minutes / 1440)}d`
+}
+
+function requests(count: number | null, label: string) {
+  return count ? `${count} ${label}${count === 1 ? '' : 's'}` : undefined
 }
 
 const reviewLabels: Record<Handoff['reviewState'], string> = {
@@ -20,33 +23,24 @@ const reviewLabels: Record<Handoff['reviewState'], string> = {
   cancelled: 'Cancelled',
 }
 
-function report(id: string, handoff: Handoff, current: boolean, expanded: boolean, toggle: () => void) {
+function report(id: string, handoff: Handoff, current: boolean) {
   const revision = `Brief ${handoff.briefRevision}`
   const label = current ? reviewLabels[handoff.reviewState] : 'Earlier brief'
-  return ui.collapsible({
-    key: id,
-    ml: 30,
-    title: 'Handoff',
-    badge: label,
-    open: expanded,
-    size: 'small',
-    ghost: true,
-    onToggle: toggle,
-  }, [
-    ui.col({ gap: 4, pr: 8, pb: 6 }, [
-      ui.text(revision, { size: 12, color: 'text-weak' }),
-      handoff.summary && ui.text(handoff.summary, { size: 12, wrap: true }),
-      handoff.blocker && ui.text(handoff.blocker === 'human' ? 'Human blocker' : 'External blocker', {
-        size: 12, color: 'status-warning',
-      }),
-      handoff.nextAction && ui.text(`Next · ${handoff.nextAction}`, { size: 12, wrap: true }),
-      ...handoff.evidence.map(({ criterion, source }) => ui.text(`${criterion} · ${source}`, { size: 12, wrap: true })),
-      ...handoff.gaps.map((gap) => ui.text(`Gap · ${gap}`, { size: 12, wrap: true })),
-    ]),
+  return ui.col({ key: id, ml: 30, gap: 4, pr: 8, pb: 6 }, [
+    ui.text(`${label} · ${revision}`, { size: 12, color: 'text-weak' }),
+    handoff.summary && ui.text(handoff.summary, { size: 12, wrap: true }),
+    handoff.blocker && ui.text(handoff.blocker === 'human' ? 'Human blocker' : 'External blocker', {
+      size: 12, color: 'status-warning',
+    }),
+    handoff.nextAction && ui.text(`Next · ${handoff.nextAction}`, { size: 12, wrap: true }),
+    ...handoff.evidence.map(({ criterion, source }) => ui.text(`${criterion} · ${source}`, { size: 12, wrap: true })),
+    ...handoff.gaps.map((gap) => ui.text(`Gap · ${gap}`, { size: 12, wrap: true })),
   ])
 }
 
 type RowControls = {
+  section: Group
+  now: number
   active: Activity
   collapsed: Set<string>
   toggle: (id: string) => void
@@ -56,7 +50,7 @@ type RowControls = {
   handoffs: Record<string, Handoff>
 }
 
-export function rows(roots: Row[], { active, collapsed, toggle, open, width, project, handoffs }: RowControls): UiNode[] {
+export function rows(roots: Row[], { section, now, active, collapsed, toggle, open, width, project, handoffs }: RowControls): UiNode[] {
   const out: UiNode[] = []
   function visit(row: Row, depth: number) {
     const count = row.children?.length
@@ -66,96 +60,65 @@ export function rows(roots: Row[], { active, collapsed, toggle, open, width, pro
     const activity = status.text === 'Waiting' ? rowActivity(row, active, folded) : 'Idle'
     const workersUnknown = row.children === null || !!row.childrenIncomplete
     const requestsUnknown = workersUnknown || row.forms === null || row.permissions === null || (folded && !counts.complete)
-    const folder = row.directory.split(/[\\/]/).filter(Boolean).pop() ?? 'Unknown project'
-    const detail = [folder]
-    if (depth && row.agent) detail.push(row.agent)
-    if (count) detail.push(`${count} ${count === 1 ? 'worker' : 'workers'}`)
-    out.push(
-      ui.row(
-        {
-          key: row.id,
-          w: 'full',
-          pl: 5 + Math.min(depth * 18, Math.max(0, width - 290)),
-          pr: 8,
-          py: 6,
-          gap: 5,
-          align: 'start',
-          radius: 6,
-          hover: 'surface-hover',
-        },
-        [
-          count
-            ? ui.iconButton({
-                icon: folded ? 'chevron-right' : 'chevron-down',
-                variant: 'ghost',
-                size: 'small',
-                w: 20,
-                h: 20,
-                label: `${folded ? 'Show' : 'Hide'} workers for ${row.title}`,
-                expanded: !folded,
-                onPress: () => toggle(row.id),
-              })
-            : ui.box({ w: 20, h: 20, center: true }, [
-                ui.icon(depth ? 'branch' : 'folder', { size: 13, color: 'icon-weak' }),
-              ]),
-          ui.col(
-            {
-              grow: 1,
-              minW: 0,
-              gap: 4,
-              role: 'button',
-              label: `Open ${row.title}`,
-              onPress: row.directory ? () => open(row.id) : undefined,
-            },
-            [
-              ui.row({ w: 'full', align: 'center', gap: 6 }, [
-                ui.text(row.title, {
-                  grow: 1,
-                  minW: 0,
-                  size: 13,
-                  weight: depth ? 'regular' : 'medium',
-                  color: 'text-strong',
-                  truncate: true,
-                  help: `${row.title}\n${row.id}`,
-                }),
-                activity !== 'Idle' && ui.badge({
-                  text: activity,
-                  variant: activity === 'Running' ? 'accent' : 'subtle',
-                  help: activity === 'Unknown' ? 'Activity unavailable' : undefined,
-                }),
-                ui.badge(status),
-              ]),
-              ui.row({ w: 'full', align: 'center', gap: 5, wrap: true }, [
-                ui.text(detail.join(' · '), {
-                  grow: 1,
-                  minW: 0,
-                  size: 12,
-                  color: 'text-weak',
-                  truncate: true,
-                  help: row.directory,
-                }),
-                pending(row.forms, 'form'),
-                pending(row.permissions, 'permission'),
-                requestsUnknown && ui.badge({ text: 'requests unknown', variant: 'subtle' }),
-                folded &&
-                  counts.children > 0 &&
-                  ui.badge({
-                    text: `${counts.children} in workers`,
-                    variant: 'warning',
-                    help: 'Expand to review worker requests',
-                  }),
-              ]),
-              workersUnknown && ui.text('Workers unknown', { size: 12, color: 'text-weak' }),
-            ],
-          ),
-        ],
-      ),
-    )
     const handoff = depth === 0 ? handoffs[row.id] : undefined
-    if (handoff) {
-      const id = `handoff:${row.id}`
-      out.push(report(id, handoff, !!currentHandoff(handoff, project), collapsed.has(id), () => toggle(id)))
-    }
+    const current = currentHandoff(handoff, project)
+    const detailId = `handoff:${row.id}`
+    const details = collapsed.has(detailId)
+    const folder = row.directory.split(/[\\/]/).filter(Boolean).pop()
+    const pending = [
+      requests(row.forms, 'form'), requests(row.permissions, 'permission'),
+      requests(counts.children, 'worker request'),
+      activity === 'Running' && activity,
+    ].filter(Boolean).join(' · ')
+    const warning = [
+      !row.directory && 'Session unavailable', workersUnknown && 'Workers unknown',
+      requestsUnknown && 'Requests unknown',
+    ].filter(Boolean).join(' · ')
+    const summary = pending || current?.summary || current?.nextAction || [
+      status.text, folder, count && requests(count, 'worker'),
+    ].filter(Boolean).join(' · ')
+    const updated = Math.max(current?.updatedAt ?? 0, folded ? latestUpdated(row) : row.updated)
+    const attention = status.text === 'Waiting' || (!depth && section === 'Needs you')
+    const working = status.text === 'Running' || (!depth && section === 'Working')
+    const review = !depth && section === 'Ready for review'
+    const icon = attention ? 'clock' : working ? 'status-active' : review ? 'checklist'
+      : status.icon ?? (depth ? 'branch' : 'folder')
+    const color = attention ? 'status-warning' : working ? 'text-interactive' : review ? 'status-success'
+      : status.variant === 'danger' ? 'status-danger' : 'icon-weak'
+    out.push(ui.row({
+      key: row.id, w: 'full', pl: 8 + Math.min(depth * 18, Math.max(0, width - 290)),
+      pr: 6, py: 8, gap: 6, align: 'start', radius: 5, hover: 'surface-hover',
+    }, [
+      ui.box({ w: 16, h: 20, center: true }, [
+        ui.icon(icon, { size: 14, color }),
+      ]),
+      ui.col({
+        grow: 1, minW: 0, gap: 3, role: 'button', label: `Open ${row.title}`,
+        onPress: row.directory ? () => open(row.id) : undefined,
+      }, [
+        ui.row({ w: 'full', align: 'center', gap: 6 }, [
+          ui.text(row.title, {
+            grow: 1, minW: 0, size: 14, weight: depth ? 'regular' : 'medium', color: 'text-strong',
+            truncate: true, help: `${row.title}\n${row.directory}\n${row.id}`,
+          }),
+          attention ? ui.box({ w: 7, h: 7, radius: 4, fill: 'status-warning' })
+            : !!updated && ui.text(age(now, updated), { size: 12, color: 'text-weak' }),
+        ]),
+        ui.text(summary, { size: 13, color: 'text-weak', truncate: true, help: summary }),
+        !!warning && ui.text(warning, { size: 12, color: 'status-warning', wrap: true }),
+      ]),
+      handoff && ui.iconButton({
+        icon: 'file-document', variant: 'ghost', size: 'small', w: 20, h: 20,
+        label: `${details ? 'Hide' : 'Show'} handoff for ${row.title}`, expanded: details,
+        onPress: () => toggle(detailId),
+      }),
+      !!count && ui.iconButton({
+        icon: folded ? 'chevron-right' : 'chevron-down', variant: 'ghost', size: 'small', w: 20, h: 20,
+        label: `${folded ? 'Show' : 'Hide'} workers for ${row.title}`, expanded: !folded,
+        onPress: () => toggle(row.id),
+      }),
+    ]))
+    if (handoff && details) out.push(report(detailId, handoff, !!current))
     if (!folded) for (const child of row.children ?? []) visit(child, depth + 1)
   }
   for (const row of roots) visit(row, 0)

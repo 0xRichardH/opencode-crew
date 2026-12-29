@@ -96,8 +96,8 @@ export function sortRoots(roots: Row[], active: Activity): Row[] {
   })
 }
 
-const groupNames = ['Needs you', 'Working', 'Ready for review', 'Unknown', 'Done'] as const
-type Group = typeof groupNames[number]
+const groupNames = ['Needs you', 'Ready for review', 'Working', 'Done', 'Unknown'] as const
+export type Group = typeof groupNames[number]
 
 export function currentHandoff(handoff: Handoff | undefined, project: Project | null) {
   return handoff?.briefRevision === project?.revision ? handoff : undefined
@@ -140,9 +140,12 @@ export function assignmentView(
     if (older) olderCount++
     return { row, name, visible: includeOlder || !older }
   })
-  const sections = groupNames.map((name) => {
+  const sections = groupNames.flatMap((name) => {
     const members = assignments.filter((assignment) => assignment.name === name)
-    return { name, count: members.length, rows: members.filter((member) => member.visible).map((member) => member.row) }
+    if (!members.length) return []
+    const rows = members.filter((member) => member.visible).map((member) => member.row)
+    const collapsed = name === 'Unknown' && active !== null && rows.every((row) => countPending(row).complete)
+    return [{ name, count: members.length, rows, collapsed }]
   })
   return { sections, olderCount }
 }

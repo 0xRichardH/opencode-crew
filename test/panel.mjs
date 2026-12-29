@@ -136,8 +136,15 @@ export function panelChecks() {
   const list = (includeOlder) => assignmentView(roots, {}, project, { [oldReview.id]: review }, includeOlder)
   const recent = list(false)
   assert.deepEqual(recent.sections.map(({ name, count }) => [name, count]), [
-    ['Needs you', 1], ['Working', 0], ['Ready for review', 1], ['Unknown', 10], ['Done', 0],
+    ['Needs you', 1], ['Ready for review', 1], ['Unknown', 10],
   ])
+  assert.equal(recent.sections.at(-1).collapsed, true)
+  const partial = { ...partialTree, id: 'ses_partial' }
+  const mixed = assignmentView([oldReview, folded, partial], { [folded.id]: {} }, project, { [oldReview.id]: review }, false)
+  assert.deepEqual(mixed.sections.map(({ name, collapsed }) => [name, collapsed]), [
+    ['Ready for review', false], ['Working', false], ['Unknown', false],
+  ])
+  assert.equal(assignmentView([oldReview], null, project, {}, false).sections[0].collapsed, false)
   assert.equal(recent.olderCount, 2)
   assert.deepEqual(recent.sections.flatMap(({ rows }) => rows.map(({ id }) => id)), [oldRequest.id, oldReview.id, ...expectedRecent])
   assert.equal(list(true).sections.flatMap(({ rows }) => rows).length, roots.length)

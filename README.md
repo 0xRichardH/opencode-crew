@@ -4,17 +4,17 @@ Open `/crew` in a lead thread in OpenCode Desktop. The panel opens automatically
 
 ## Resume a project
 
-A lead appears in **Crew Projects** after its first matching dispatch or its first saved goal, instructions or pins. Opening the panel or renaming a chat leaves it unlisted. Two leads in the same directory have separate briefs, owners and handoffs.
+A lead appears in **Projects** after its first matching dispatch or its first saved goal, instructions or pins. Opening the panel or renaming a chat leaves it unlisted. Two leads in the same directory have separate briefs, owners and handoffs.
 
-In Desktop, choose **Preferences → Layout → Sidebar**. Select the lead's server and directory. Each project shows assignment counts for **Needs you**, **Working**, **Review** and **Unknown**. Select a title to return to its lead. A missing lead stays **Unavailable** in its last known directory. Use **Archived** to find hidden projects and **Unarchive** to restore them. Archiving preserves work and requests. A new dispatch leaves archived projects hidden.
+In Desktop, choose **Preferences → Layout → Sidebar**. Select the lead's server and directory. The sidebar highlights assignments that need you or have work in progress. Select a title to return to its lead. A missing lead stays **Unavailable** in its last known directory. Expand **Archive** to find hidden projects and **Unarchive** to restore them. Archiving preserves work and requests. A new dispatch leaves archived projects hidden.
 
-Use **Edit brief** to change the goal, instructions or labeled paths and URLs. Each saved change advances the brief revision. Pins grant no access. The bundled lead sends the relevant pins with each assignment and reuses the same coordinator for revisions. Earlier reports stay visible as history until new steering replaces them. An older brief or steering message cannot close current work.
+In `/crew`, select **Context** → **Edit brief** to change the goal, instructions or labeled paths and URLs. Each saved change advances the brief revision. Pins grant no access. The bundled lead sends the relevant pins with each assignment and reuses the same coordinator for revisions. Earlier reports stay visible as history until new steering replaces them. An older brief or steering message cannot close current work.
 
-The panel groups each assignment once. Expand a worker tree to find the exact session that needs a response. Expand **Handoff** for evidence and gaps.
+The **Threads** tab groups each assignment once. Its badge counts assignments waiting on you. Expand a worker tree to find the session that needs a response. Select the document icon for handoff evidence and gaps.
 
 | Group | Meaning |
 | --- | --- |
-| Needs you | The owner needs human input or a native form or permission awaits an answer. |
+| Waiting on you | The owner needs human input or a native form or permission awaits an answer. |
 | Working | The owner or a descendant is running, or the owner reported ongoing work with a next action. |
 | Ready for review | A current report awaits the lead's review. |
 | Unknown | A read failed or an idle owner has no current report. **Requests unknown** means the count may be incomplete. |
