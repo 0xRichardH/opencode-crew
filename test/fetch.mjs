@@ -18,8 +18,8 @@ export async function fetchChecks() {
   const noop = () => {}
   const ctx = {
     storage: {
-      get: noop,
-      scan: () => ({ entries: owners.map((value) => ({ value })) }),
+      get: (key) => key === 'schemaVersion' ? 1 : undefined,
+      scan: ({ prefix }) => ({ entries: prefix.startsWith('dispatch/') ? owners.map((value) => ({ key: prefix + value, value })) : [] }),
     },
     session: {
       get: async ({ sessionID }) => info(sessionID, owners.indexOf(sessionID)),

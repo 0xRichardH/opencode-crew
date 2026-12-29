@@ -1,0 +1,39 @@
+export type Decision = {
+  sessionID: string
+  ownerID: string
+  id: string
+  revision: number
+  question: string
+  choices: string[]
+  stage: 'review' | 'inbox' | 'answered'
+  choice: number | null
+  basis: string
+  actor: 'lead' | 'user' | null
+  delivery: 'queued' | 'delivered' | 'failed' | 'uncertain' | null
+}
+
+export type DecisionAction = { action: 'answer'; choice: number } | { action: 'retry' }
+
+export type DecisionSelection = { decision: Decision; action: DecisionAction }
+
+export type DecisionInteraction = {
+  phase: 'confirm' | 'sending'
+  selection: DecisionSelection
+}
+
+export function decisionKey(decision: Decision) {
+  return JSON.stringify([decision.sessionID, decision.ownerID, decision.id, decision.revision])
+}
+
+export function canRetry(decision: Decision) {
+  return decision.stage !== 'inbox' && decision.delivery !== null && decision.delivery !== 'delivered'
+}
+
+export function matchesDecision(selection: DecisionSelection, decision: Decision) {
+  return (
+    decisionKey(selection.decision) === decisionKey(decision) &&
+    (selection.action.action === 'answer'
+      ? decision.stage === 'inbox'
+      : canRetry(decision) && selection.decision.delivery === decision.delivery)
+  )
+}

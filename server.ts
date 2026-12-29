@@ -1,5 +1,7 @@
 import { Plugin, Rpc } from '@opencode/plugin'
+import { decisionMethod, registerDecisions } from './decisions.ts'
 import { registerRoles } from './roles.ts'
+import { migrateStorage } from './storage.ts'
 import {
   board,
   dispatchAccept,
@@ -13,6 +15,7 @@ import {
 const crew = Rpc.define({
   id: 'crew',
   methods: {
+    decision: decisionMethod,
     board: {
       input: {
         type: 'object',
@@ -22,12 +25,15 @@ const crew = Rpc.define({
       },
       output: {
         type: 'object',
-        properties: { roots: { type: 'array' }, olderCount: { type: 'integer', minimum: 0 } },
-        required: ['roots', 'olderCount'],
+        properties: { decisions: { type: 'array' }, roots: { type: 'array' }, olderCount: { type: 'integer', minimum: 0 } },
+        required: ['decisions', 'roots', 'olderCount'],
       },
     },
   },
-  events: { models: { schema: { type: 'object', properties: {} } } },
+  events: {
+    models: { schema: { type: 'object', properties: {} } },
+    decision: { schema: { type: 'object', properties: {} } },
+  },
 })
 
 const maxDepth = 16
@@ -70,6 +76,7 @@ function isActive(info: Info) {
 export default Plugin.define({
   id: 'crew',
   async setup(ctx) {
+    await migrateStorage(ctx.storage)
     await ctx.tool.hook('execute.after', async (event) => {
       const output = 'result' in event ? event.result.output : undefined
       const outputSessionID =
@@ -186,12 +193,14 @@ export default Plugin.define({
       children: null,
     })
 
+    const decisions = await registerDecisions(ctx, () => registration.events.emit('decision', {}))
     const registration = await ctx.rpc.register(crew, {
+      decision: decisions.decision,
       async board(input) {
         const { sessionID, includeOlder = false } = input as { sessionID: string; includeOlder?: boolean }
-        if (!validSessionId(sessionID)) return { roots: [], olderCount: 0 }
+        if (!validSessionId(sessionID)) return { roots: [], decisions: [], olderCount: 0 }
         const prefix = dispatchPrefix(sessionID)
-        if (!prefix) return { roots: [], olderCount: 0 }
+        if (!prefix) return { roots: [], decisions: [], olderCount: 0 }
         const ids: string[] = []
         let after: string | undefined
         do {
@@ -236,7 +245,7 @@ export default Plugin.define({
               if (collect(root)) hidden.set(root.id, { row: { ...root, children: [] }, members })
             }
           }
-          return result
+          return { ...result, decisions: await decisions.list(sessionID, new Set(ids)) }
         } finally {
           scanning.delete(changed)
         }
