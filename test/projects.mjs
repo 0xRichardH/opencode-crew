@@ -22,6 +22,10 @@ async function edit(api, sessionID, changes, { revision = 0, updatedAt = 0 } = {
   return api('rpc/crew/project', { input: { sessionID, revision, updatedAt, ...changes } }, directory)
 }
 
+function reviewAction(api, sessionID, ownerID, action, { briefRevision, steeringID, updatedAt }, directory) {
+  return api('rpc/crew/review', { input: { sessionID, ownerID, action, briefRevision, steeringID, updatedAt } }, directory)
+}
+
 export async function emptyProjectChecks({ api, home, emptyLead, modelRequests }) {
   const before = modelRequests()
   const result = await board(api, emptyLead)
@@ -213,6 +217,12 @@ export async function projectLifecycleChecks({ api, call, wait, a, b, first, sec
     reviewState: 'review',
   })
   const verify = ({ briefRevision, steeringID, updatedAt }) => ({ action: 'verify', ownerID: first, briefRevision, steeringID, updatedAt })
+  const manual = (action, handoff) => reviewAction(api, a, first, action, handoff)
+  const rejected = async (request, label) => {
+    const result = await request
+    assert.equal(result.ok, false, label)
+    assert.ok(result.error, label)
+  }
   const assignmentGroup = async (lead, directory) => {
     const { roots, project, handoffs } = await board(api, lead)
     const [assignment] = await loadPermissions(roots, (path, directory) => api(path.slice(5), undefined, directory))
@@ -222,8 +232,13 @@ export async function projectLifecycleChecks({ api, call, wait, a, b, first, sec
   assert.equal((await handoffTool(first, 'project-stale-brief', report(initial))).ok, false)
   assert.equal((await handoffTool(first, 'project-stale-steering', report(prior))).ok, false)
   assert.equal((await projectTool(a, 'project-verify-pending', verify(current))).ok, false)
+  await rejected(manual('close', current), 'pending')
   assert.deepEqual((await board(api, a)).handoffs[first], current)
-  const review = await handoffTool(first, 'project-review-current', report(current))
+  const working = await handoffTool(first, 'project-review-working', { ...report(current), reviewState: 'working' })
+  assert.equal(working.ok, true)
+  await rejected(manual('close', working.handoff), 'working')
+  await rejected(manual('reopen', working.handoff), 'working')
+  const review = await handoffTool(first, 'project-review-current', { ...report(current), updatedAt: working.handoff.updatedAt })
   assert.equal(review.ok, true, JSON.stringify(review))
   assert.equal(review.handoff.reviewState, 'review')
   assert.deepEqual(review.handoff.evidence, evidence)
@@ -246,12 +261,44 @@ export async function projectLifecycleChecks({ api, call, wait, a, b, first, sec
   assert.deepEqual((await board(api, b)).handoffs, separateBoard.handoffs)
   console.log('Verified scoped steering, selected pins, stale handoffs, and explicit review verification')
 
+  const transition = async (action, previous, reviewState) => {
+    assert.deepEqual(await manual(action, previous), { ok: true })
+    const handoff = (await board(api, a)).handoffs[first]
+    assert.ok(handoff.updatedAt > previous.updatedAt)
+    assert.deepEqual(handoff, { ...previous, reviewState, updatedAt: handoff.updatedAt })
+    return handoff
+  }
+  await rejected(manual('close', accepted.handoff), 'already verified')
+  const reopened = await transition('reopen', accepted.handoff, 'review')
+  assert.equal(await assignmentGroup(a, other), 'Ready for review')
+  const requestsBeforeClose = modelRequests()
+  await rejected(reviewAction(api, b, first, 'close', reopened), 'different lead')
+  await rejected(reviewAction(api, a, second, 'close', reopened), 'unlinked owner')
+  await rejected(reviewAction(api, first, first, 'close', reopened, other), 'owner as lead')
+  await rejected(reviewAction(api, a, first, 'close', reopened, other), 'different directory')
+  await rejected(manual('close', { ...reopened, briefRevision: initial.briefRevision }), 'stale brief')
+  await rejected(manual('close', { ...reopened, steeringID: prior.steeringID }), 'stale steering')
+  await rejected(manual('close', { ...reopened, updatedAt: review.handoff.updatedAt }), 'stale update')
+  await rejected(manual('reopen', reopened), 'already in review')
+  assert.deepEqual((await board(api, a)).handoffs[first], reopened)
+  const outcomes = await Promise.all([manual('close', reopened), manual('close', reopened)])
+  assert.deepEqual(outcomes.filter(({ ok }) => ok), [{ ok: true }])
+  assert.equal(outcomes.filter(({ ok }) => !ok).length, 1)
+  const closed = (await board(api, a)).handoffs[first]
+  assert.ok(closed.updatedAt > reopened.updatedAt)
+  assert.deepEqual(closed, { ...reopened, reviewState: 'closed', updatedAt: closed.updatedAt })
+  await rejected(manual('reopen', { ...closed, updatedAt: reopened.updatedAt }), 'stale reopen')
+  assert.equal(await assignmentGroup(a, other), 'Done')
+  assert.equal(modelRequests(), requestsBeforeClose, 'Manual review actions started a model turn')
+  console.log('Verified scoped manual review actions, stale clicks, and serialized updates')
+
   return async (workerID) => {
     const formPath = `session/${workerID}/form`
     const form = await api(formPath, {
       title: 'Resume after the fixture restart',
       fields: [{ key: 'answer', type: 'string', required: true }],
     }, other)
+    await rejected(manual('reopen', closed), 'pending child form while closed')
     assert.equal(await assignmentGroup(a, other), 'Needs you')
     assert.equal(await assignmentGroup(b, home), 'Unknown')
     const saved = await board(api, a)
@@ -265,6 +312,7 @@ export async function projectLifecycleChecks({ api, call, wait, a, b, first, sec
       const restored = await board(api, a)
       assert.deepEqual(restored.project, archived.project)
       assert.deepEqual(restored.handoffs, saved.handoffs)
+      assert.deepEqual(restored.handoffs[first], closed)
       assert.deepEqual(restored.roots.map(({ id }) => id), [first])
       assert.equal(restored.roots[0].forms, forms.length)
       assert.equal((await api(`session/${first}/permission`, undefined, other)).length, permissions.length)
@@ -313,6 +361,98 @@ export async function projectLifecycleChecks({ api, call, wait, a, b, first, sec
       assert.ok(!(await projects(api, other)).some((item) => item.sessionID === instructionsLead))
       assert.equal(modelRequests(), requests, 'Project routing, archive or unavailable reads triggered a model turn')
       console.log('Verified archived project identity across restart, unarchive, and route-scoped unavailable lead')
+      const reopened = await transition('reopen', closed, 'review')
+      assert.equal(await assignmentGroup(a, other), 'Ready for review')
+      return async () => {
+        assert.deepEqual((await board(api, a)).handoffs[first], reopened)
+        const closedAgain = await transition('close', reopened, 'closed')
+        const project = (await board(api, a)).project
+        const followup = await steer('manual-closed-new-steering', project, 'Check an updated destination.')
+        assert.equal(followup.reviewState, 'pending')
+        assert.notEqual(followup.steeringID, closedAgain.steeringID)
+        await rejected(manual('reopen', closedAgain), 'superseded review')
+
+        const empty = await projectTool(a, 'project-close-pending', { ...verify(followup), action: 'close' })
+        assert.equal(empty.handoff.reviewState, 'closed')
+        await rejected(manual('reopen', empty.handoff), 'closed without a summary')
+
+        const next = await steer('manual-closed-blocked-steering', project, 'Check a blocked destination.')
+        const blocked = await handoffTool(first, 'project-blocked-report', {
+          ...report(next), reviewState: 'working', blocker: 'human',
+        })
+        assert.equal(blocked.ok, true)
+        const closedBlocked = await projectTool(a, 'project-close-blocked', { ...verify(blocked.handoff), action: 'close' })
+        assert.equal(closedBlocked.handoff.reviewState, 'closed')
+        await rejected(manual('reopen', closedBlocked.handoff), 'closed with a blocker')
+
+        const last = await steer('manual-cancelled-steering', project, 'Check the cancelled destination.')
+        const reported = await handoffTool(first, 'project-cancelled-report', report(last))
+        assert.equal(reported.ok, true)
+        const cancelled = await projectTool(a, 'project-cancel-review', { ...verify(reported.handoff), action: 'cancel' })
+        assert.equal(cancelled.handoff.reviewState, 'cancelled')
+        await rejected(manual('reopen', cancelled.handoff), 'cancelled review')
+        assert.deepEqual((await board(api, a)).handoffs[first], cancelled.handoff)
+        console.log('Verified reopened review persists, new steering resumes work, and ineligible terminal handoffs stay closed')
+      }
     }
   }
+}
+
+export async function projectReviewNativeChecks({ api, pending, a, first, worker, other, wait, faults }) {
+  const previous = (await board(api, a)).handoffs[first]
+  const rejectClose = async (label) => {
+    const result = await reviewAction(api, a, first, 'close', previous)
+    assert.equal(result.ok, false, label)
+    assert.ok(result.error, label)
+  }
+  const session = `session/${worker.id}`
+  const assertIdle = async () => assert.equal((await api('session/active', undefined, other))[worker.id], undefined)
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const marker = 'manual-review-native-activity'
+  pending.set(marker, () => {
+    started.resolve()
+    return release.promise
+  })
+  try {
+    await api(`${session}/prompt`, { text: marker }, other)
+    await Promise.race([started.promise, wait(worker.id).then(() => assert.fail('Worker never reached the model'))])
+    assert.equal((await api('session/active', undefined, other))[worker.id]?.type, 'running')
+    await rejectClose('active grandchild')
+  } finally {
+    release.resolve()
+    await wait(worker.id)
+  }
+
+  const formPath = `${session}/form`
+  const form = await api(formPath, { title: 'Manual review form', fields: [{ key: 'answer', type: 'string' }] }, other)
+  try {
+    await assertIdle()
+    await rejectClose('pending grandchild form')
+    assert.deepEqual(await api(formPath, undefined, other), [form])
+  } finally {
+    await api(`${formPath}/${form.id}/reply`, { answer: { answer: 'Continue' } }, other)
+  }
+
+  const permissionPath = `${session}/permission`
+  const permission = await api(permissionPath, { action: 'read', resources: [`${other}/nested-worker.env`] }, other)
+  assert.equal(permission.effect, 'ask')
+  try {
+    await assertIdle()
+    await rejectClose('pending grandchild permission')
+    assert.deepEqual((await api(permissionPath, undefined, other)).map(({ id }) => id), [permission.id])
+  } finally {
+    await api(`${permissionPath}/${permission.id}/reply`, { decision: 'reject', message: 'Fixture complete' }, other)
+  }
+
+  for (const field of ['forms', 'permissions', 'children']) {
+    faults.set({ [field]: worker.id })
+    try {
+      await rejectClose(`unavailable grandchild ${field}`)
+    } finally {
+      faults.set()
+    }
+  }
+  assert.deepEqual((await board(api, a)).handoffs[first], previous)
+  console.log('Verified manual review rejects activity, pending forms and permissions, and incomplete native reads in a paginated worker tree')
 }

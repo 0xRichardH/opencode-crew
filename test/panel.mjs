@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { openCrewPanel } from '../gui/panel.ts'
-import { assignmentView, countPending, group, rowStatus, sortRoots, totalPending } from '../gui/row.ts'
+import { assignmentView, countPending, group, rowAction, rowStatus, sortRoots, totalPending } from '../gui/row.ts'
 import { isPstackPackage } from '../models.ts'
 import { board, catalog, dispatchKey, dispatchPrefix, readChoices } from '../wasm.ts'
 
@@ -129,6 +129,23 @@ export function panelChecks() {
   assert.equal(classify(folded, {}, verified), 'Done')
   assert.equal(classify(folded, {}, { ...review, blocker: 'human', reviewState: 'cancelled' }), 'Done')
 
+  const report = { ...review, updatedAt: 42, steeringID: 'msg_review', gaps: [], evidence: [] }
+  const click = (row, section, handoff, seen = 0) => rowAction(row, section, handoff, seen)
+  assert.deepEqual(click(parent, 'Needs you', report), { sessionID: blockedChild.id })
+  assert.deepEqual(click({ ...parent, permissions: 1 }, 'Needs you', report), { sessionID: parent.id })
+  const nestedRequest = { ...folded, children: [{ ...worker, children: [{ ...grandchild, forms: 1 }] }] }
+  assert.deepEqual(click(nestedRequest, 'Needs you', report), { sessionID: grandchild.id })
+  assert.deepEqual(click(folded, 'Ready for review', report, 41), { unread: true, action: 'close' })
+  assert.deepEqual(click(folded, 'Ready for review', report, 42), { unread: false, action: 'close' })
+  assert.deepEqual(click(folded, 'Working', report), { unread: false, action: undefined })
+  assert.deepEqual(click(folded, 'Unknown', report), { sessionID: folded.id })
+  assert.deepEqual(click(worker, 'Ready for review', undefined), { sessionID: worker.id })
+  for (const reviewState of ['closed', 'verified', 'cancelled']) {
+    assert.deepEqual(click(folded, 'Done', { ...report, reviewState }), {
+      unread: false, action: reviewState === 'cancelled' ? undefined : 'reopen',
+    })
+  }
+
   const history = inactive.map((row) => makeRow({ id: row.id, updated: row.updated }))
   const oldReview = makeRow({ id: 'ses_old_review', updated: -1 })
   const oldRequest = makeRow({ id: 'ses_old_request', updated: -1, permissions: 1 })
@@ -148,6 +165,10 @@ export function panelChecks() {
   assert.equal(recent.olderCount, 2)
   assert.deepEqual(recent.sections.flatMap(({ rows }) => rows.map(({ id }) => id)), [oldRequest.id, oldReview.id, ...expectedRecent])
   assert.equal(list(true).sections.flatMap(({ rows }) => rows).length, roots.length)
+
+  const completed = { [oldReview.id]: { ...report, reviewState: 'closed', updatedAt: 1000 } }
+  const afterClose = assignmentView(sortRoots(roots, {}, completed), {}, project, completed, false)
+  assert.deepEqual(afterClose.sections.find(({ name }) => name === 'Done').rows, [oldReview])
 
   const pendingPerm = makeRow({ id: 'ses_perm', permissions: 1, updated: 1 })
   const activeRow = makeRow({ id: 'ses_active', updated: 5 })

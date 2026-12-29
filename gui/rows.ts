@@ -1,6 +1,9 @@
 import ui from '@opencode/ui'
 import type { Handoff, Project } from './project'
-import { countPending, currentHandoff, latestUpdated, rowActivity, rowStatus, type Activity, type Group, type Row } from './row'
+import {
+  countPending, currentHandoff, latestUpdated, rowAction, rowActivity, rowStatus,
+  type Activity, type Group, type ReviewAction, type Row,
+} from './row'
 
 function age(now: number, updated: number) {
   const minutes = Math.floor((now - updated) / 60000)
@@ -23,22 +26,44 @@ const reviewLabels: Record<Handoff['reviewState'], string> = {
   cancelled: 'Cancelled',
 }
 
-function report(id: string, handoff: Handoff, current: boolean) {
-  const revision = `Brief ${handoff.briefRevision}`
+function report(row: Row, handoff: Handoff, current: boolean, action: ReviewAction | undefined, controls: RowControls) {
   const label = current ? reviewLabels[handoff.reviewState] : 'Earlier brief'
-  return ui.col({ key: id, ml: 30, gap: 4, pr: 8, pb: 6 }, [
-    ui.text(`${label} · ${revision}`, { size: 12, color: 'text-weak' }),
-    handoff.summary && ui.text(handoff.summary, { size: 12, wrap: true }),
+  return ui.col({ key: `handoff:${row.id}`, ml: 30, gap: 7, pr: 8, pb: 10 }, [
+    ui.text(`${label} · Brief revision ${handoff.briefRevision}`, { size: 12, color: 'text-weak' }),
+    !!handoff.summary && ui.text(handoff.summary, { size: 13, wrap: true, selectable: true }),
     handoff.blocker && ui.text(handoff.blocker === 'human' ? 'Human blocker' : 'External blocker', {
       size: 12, color: 'status-warning',
     }),
-    handoff.nextAction && ui.text(`Next · ${handoff.nextAction}`, { size: 12, wrap: true }),
-    ...handoff.evidence.map(({ criterion, source }) => ui.text(`${criterion} · ${source}`, { size: 12, wrap: true })),
-    ...handoff.gaps.map((gap) => ui.text(`Gap · ${gap}`, { size: 12, wrap: true })),
+    !!handoff.nextAction && ui.text(`Next · ${handoff.nextAction}`, { size: 13, wrap: true }),
+    ...handoff.evidence.map(({ criterion, source }) => {
+      const link = source.startsWith('https://') || source.startsWith('http://')
+      return ui.col({ gap: 2 }, [
+        ui.text(criterion, { size: 12, color: 'text-weak', wrap: true }),
+        link ? ui.box({ role: 'link', label: source, onPress: () => controls.openUrl(source) }, [
+          ui.text(source, { size: 13, color: 'text-interactive', wrap: true }),
+        ]) : ui.text(source, { size: 13, wrap: true, selectable: true }),
+      ])
+    }),
+    ...handoff.gaps.map((gap) => ui.text(`Gap · ${gap}`, { size: 13, color: 'status-warning', wrap: true })),
+    ui.row({ gap: 6, wrap: true }, [
+      action && ui.button({
+        text: action === 'close' ? 'Mark done' : 'Reopen', variant: 'neutral', size: 'small',
+        disabled: controls.saving, onPress: () => controls.review(row.id, handoff, action),
+      }),
+      !!row.directory && ui.button({
+        text: 'Open session', variant: 'ghost', size: 'small', onPress: () => controls.open(row.id),
+      }),
+    ]),
   ])
 }
 
 type RowControls = {
+  seen: Record<string, number>
+  expanded: Map<string, number>
+  toggleReport: (ownerID: string, handoff: Handoff, unread: boolean) => void
+  review: (ownerID: string, handoff: Handoff, action: ReviewAction) => void
+  openUrl: (url: string) => void
+  saving: boolean
   section: Group
   now: number
   active: Activity
@@ -50,7 +75,8 @@ type RowControls = {
   handoffs: Record<string, Handoff>
 }
 
-export function rows(roots: Row[], { section, now, active, collapsed, toggle, open, width, project, handoffs }: RowControls): UiNode[] {
+export function rows(roots: Row[], controls: RowControls): UiNode[] {
+  const { section, now, active, collapsed, toggle, open, width, project, handoffs } = controls
   const out: UiNode[] = []
   function visit(row: Row, depth: number) {
     const count = row.children?.length
@@ -62,8 +88,15 @@ export function rows(roots: Row[], { section, now, active, collapsed, toggle, op
     const requestsUnknown = workersUnknown || row.forms === null || row.permissions === null || (folded && !counts.complete)
     const handoff = depth === 0 ? handoffs[row.id] : undefined
     const current = currentHandoff(handoff, project)
-    const detailId = `handoff:${row.id}`
-    const details = collapsed.has(detailId)
+    const target = rowAction(row, section, handoff, controls.seen[row.id] ?? 0)
+    const unread = 'unread' in target && target.unread
+    const details = !unread && !!handoff && controls.expanded.get(row.id) === handoff.updatedAt
+    const toggleReport = () => {
+      if (handoff) controls.toggleReport(row.id, handoff, unread)
+    }
+    const navigate = 'sessionID' in target
+    const press = navigate ? () => open(target.sessionID) : toggleReport
+    const disclosure = `${details ? 'Hide' : 'Show'} handoff for ${row.title}`
     const folder = row.directory.split(/[\\/]/).filter(Boolean).pop()
     const pending = [
       requests(row.forms, 'form'), requests(row.permissions, 'permission'),
@@ -93,24 +126,24 @@ export function rows(roots: Row[], { section, now, active, collapsed, toggle, op
         ui.icon(icon, { size: 14, color }),
       ]),
       ui.col({
-        grow: 1, minW: 0, gap: 3, role: 'button', label: `Open ${row.title}`,
-        onPress: row.directory ? () => open(row.id) : undefined,
+        grow: 1, minW: 0, gap: 3, role: 'button', label: navigate ? `Open ${row.title}` : disclosure,
+        onPress: row.directory ? press : undefined,
       }, [
         ui.row({ w: 'full', align: 'center', gap: 6 }, [
           ui.text(row.title, {
             grow: 1, minW: 0, size: 14, weight: depth ? 'regular' : 'medium', color: 'text-strong',
             truncate: true, help: `${row.title}\n${row.directory}\n${row.id}`,
           }),
+          unread && ui.box({ w: 8, h: 8, radius: 4, fill: 'accent', role: 'img', label: 'Unread review', help: 'Unread review' }),
           attention ? ui.box({ w: 7, h: 7, radius: 4, fill: 'status-warning' })
             : !!updated && ui.text(age(now, updated), { size: 12, color: 'text-weak' }),
         ]),
-        ui.text(summary, { size: 13, color: 'text-weak', truncate: true, help: summary }),
+        (!details || !!pending) && ui.text(summary, { size: 13, color: 'text-weak', truncate: true, help: summary }),
         !!warning && ui.text(warning, { size: 12, color: 'status-warning', wrap: true }),
       ]),
       handoff && ui.iconButton({
         icon: 'file-document', variant: 'ghost', size: 'small', w: 20, h: 20,
-        label: `${details ? 'Hide' : 'Show'} handoff for ${row.title}`, expanded: details,
-        onPress: () => toggle(detailId),
+        label: disclosure, expanded: details, onPress: toggleReport,
       }),
       !!count && ui.iconButton({
         icon: folded ? 'chevron-right' : 'chevron-down', variant: 'ghost', size: 'small', w: 20, h: 20,
@@ -118,7 +151,7 @@ export function rows(roots: Row[], { section, now, active, collapsed, toggle, op
         onPress: () => toggle(row.id),
       }),
     ]))
-    if (handoff && details) out.push(report(detailId, handoff, !!current))
+    if (handoff && details) out.push(report(row, handoff, !!current, 'action' in target ? target.action : undefined, controls))
     if (!folded) for (const child of row.children ?? []) visit(child, depth + 1)
   }
   for (const row of roots) visit(row, 0)

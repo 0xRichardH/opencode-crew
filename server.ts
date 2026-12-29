@@ -1,5 +1,5 @@
 import { Plugin, Rpc } from '@opencode/plugin'
-import { projectMethod, projectsMethod, registerProjects } from './projects.ts'
+import { projectMethod, projectsMethod, registerProjects, reviewMethod } from './projects.ts'
 import { registerRoles } from './roles.ts'
 import { migrateStorage } from './storage.ts'
 import {
@@ -17,6 +17,7 @@ const crew = Rpc.define({
   methods: {
     project: projectMethod,
     projects: projectsMethod,
+    review: reviewMethod,
     board: {
       input: {
         type: 'object',
@@ -148,9 +149,9 @@ export default Plugin.define({
       console.warn('Crew activity events unavailable', error)
     })
 
-    async function children(parentID: string, depth: number, visited: Set<string>) {
-      if (depth >= maxDepth) return { children: null }
-      const result: Info[] = []
+    async function listChildren(parentID: string, depth: number, visited: Set<string>) {
+      const items: Info[] = []
+      if (depth >= maxDepth) return { items, incomplete: true }
       const cursors = new Set<string>()
       let cursor: string | undefined
       let incomplete = false
@@ -166,7 +167,7 @@ export default Plugin.define({
             continue
           }
           visited.add(item.id)
-          result.push(item)
+          items.push(item)
         }
         cursor = page.cursor?.next ?? undefined
         if (cursor && cursors.has(cursor)) {
@@ -175,10 +176,38 @@ export default Plugin.define({
         }
         if (cursor) cursors.add(cursor)
       } while (cursor)
-      if (incomplete && !result.length) return { children: null }
+      return { items, incomplete }
+    }
+
+    async function children(parentID: string, depth: number, visited: Set<string>) {
+      const { items, incomplete } = await listChildren(parentID, depth, visited)
+      if (incomplete && !items.length) return { children: null }
       return {
-        children: await mapLimit(result, boardConcurrency, (item) => row(item, depth + 1, visited)),
+        children: await mapLimit(items, boardConcurrency, (item) => row(item, depth + 1, visited)),
         childrenIncomplete: incomplete || undefined,
+      }
+    }
+
+    async function reviewReady(ownerID: string) {
+      const visited = new Set([ownerID])
+      const changed = new Set<string>()
+      scanning.add(changed)
+      async function idle(sessionID: string, depth: number, parentID?: string): Promise<boolean> {
+        const info = await ctx.session.get({ sessionID }).catch(() => null)
+        if (!info || info.id !== sessionID || info.parentID !== parentID || !info.location.directory || isActive(info)) return false
+        const [forms, permissions, { items, incomplete }] = await Promise.all([
+          ctx.session.form.list({ sessionID }).then((forms) => forms.length).catch(() => null),
+          pendingPermissions(info).catch(() => null),
+          listChildren(sessionID, depth, visited),
+        ])
+        if (forms !== 0 || permissions !== 0 || incomplete) return false
+        const descendants = await mapLimit(items, boardConcurrency, ({ id }) => idle(id, depth + 1, sessionID))
+        return descendants.every(Boolean)
+      }
+      try {
+        return await idle(ownerID, 0) && !controller.signal.aborted && ![...changed].some((id) => visited.has(id))
+      } finally {
+        scanning.delete(changed)
       }
     }
 
@@ -278,6 +307,7 @@ export default Plugin.define({
     const registration = await ctx.rpc.register(crew, {
       project: projects.project,
       projects: projects.projects,
+      review: (input) => projects.review(input, reviewReady),
       async board(input) {
         const { sessionID, includeOlder = false } = input as { sessionID: string; includeOlder?: boolean }
         if (!validSessionId(sessionID)) return { roots: [], olderCount: 0, project: null, handoffs: {} }

@@ -5,7 +5,9 @@ import {
 } from './header'
 import type { Handoff, Project } from './project'
 import { rows } from './rows'
-import { activityMap, assignmentView, loadPermissions, sortRoots, totalPending, type Activity, type Row } from './row'
+import {
+  activityMap, assignmentView, loadPermissions, sortRoots, totalPending, type Activity, type ReviewAction, type Row,
+} from './row'
 import { LEAD_AGENTS, openCrewPanel } from './panel'
 import { registerSidebar } from './sidebar'
 
@@ -33,6 +35,8 @@ export default plugin.defineWindow((ctx) => {
   const sectionFolds = new Map<string, boolean>()
   const collapsedBySession = new Map<string, Set<string>>()
   const expandedBySession = new Set<string>()
+  const seenReviews = store.SessionValue<Record<string, number>>('seen-reviews', {})
+  const expandedReports = new Map<string, number>()
   const dismissed = store.SessionValue<boolean>('panel-dismissed', false)
   let tab: CrewTab = 'threads'
   let current: Route | null = null
@@ -43,6 +47,7 @@ export default plugin.defineWindow((ctx) => {
   let scheduled: TaskHandle | undefined
   let draft: BriefDraft | undefined
   let saving = false
+  let reviewError: string | undefined
   let projectError: string | undefined
 
   function isCurrent(route: Route) {
@@ -51,6 +56,8 @@ export default plugin.defineWindow((ctx) => {
 
   function reset(route: Route | null) {
     tab = 'threads'
+    expandedReports.clear()
+    reviewError = undefined
     current = route
     snapshot = undefined
     failed = false
@@ -79,6 +86,53 @@ export default plugin.defineWindow((ctx) => {
     if (collapsed.has(id)) collapsed.delete(id)
     else collapsed.add(id)
     changed.Fire()
+  }
+
+  function toggleReport(route: Route, ownerID: string, handoff: Handoff, unread: boolean) {
+    if (!isCurrent(route) || snapshot?.handoffs[ownerID]?.updatedAt !== handoff.updatedAt) return
+    if (!unread && expandedReports.get(ownerID) === handoff.updatedAt) expandedReports.delete(ownerID)
+    else {
+      expandedReports.set(ownerID, handoff.updatedAt)
+      if (unread) {
+        const seen = seenReviews.Get(route.id)
+        seenReviews.Set(route.id, { ...seen, [ownerID]: Math.max(seen[ownerID] ?? 0, handoff.updatedAt) })
+      }
+    }
+    reviewError = undefined
+    changed.Fire()
+  }
+
+  async function refreshAfterSave(route: Route) {
+    if (!isCurrent(route)) return
+    inFlight = undefined
+    await refresh()
+    if (!isCurrent(route)) return
+    saving = false
+    changed.Fire()
+  }
+
+  async function review(route: Route, ownerID: string, handoff: Handoff, action: ReviewAction) {
+    if (!isCurrent(route) || saving || snapshot?.handoffs[ownerID]?.updatedAt !== handoff.updatedAt) return
+    saving = true
+    reviewError = undefined
+    changed.Fire()
+    try {
+      const { briefRevision, steeringID, updatedAt } = handoff
+      const input = { sessionID: route.id, ownerID, action, briefRevision, steeringID, updatedAt }
+      const result = await server.RpcAsync<{ output: { ok: boolean; error?: string } }>('crew', 'review', input,
+        { directory: route.directory, server: route.serverId, timeout: 10 })
+      if (!isCurrent(route)) return
+      const output = result.json?.output
+      if (result.ok && output?.ok) {
+        expandedReports.delete(ownerID)
+        const destination = action === 'close' ? 'Done' : 'Ready for review'
+        sectionFolds.set(`${sessionKey(route)}:${destination}`, false)
+      } else reviewError = output?.error || 'Could not update this review. Refresh and try again.'
+    } catch {
+      if (isCurrent(route)) reviewError = 'Could not confirm the change. Check the refreshed review.'
+    } finally {
+      await refreshAfterSave(route)
+    }
   }
 
   function toggleOlder(route: Route) {
@@ -120,7 +174,7 @@ export default plugin.defineWindow((ctx) => {
       ])
       if (inFlight !== run || !isCurrent(route)) return
       const active = activityMap(activity?.ok ? activity.json?.data : null)
-      snapshot = { ...output, roots: sortRoots(loaded, active), active }
+      snapshot = { ...output, roots: sortRoots(loaded, active, output.handoffs), active }
       failed = false
     } catch (error) {
       if (inFlight !== run || !isCurrent(route)) return
@@ -201,14 +255,7 @@ export default plugin.defineWindow((ctx) => {
     } catch {
       if (isCurrent(route)) projectError = 'Crew could not confirm the save. Check the refreshed brief.'
     } finally {
-      if (isCurrent(route)) {
-        inFlight = undefined
-        await refresh()
-        if (isCurrent(route)) {
-          saving = false
-          changed.Fire()
-        }
-      }
+      await refreshAfterSave(route)
     }
   }
 
@@ -319,6 +366,8 @@ export default plugin.defineWindow((ctx) => {
       const warnings = [pending && !pending.complete && 'Requests unknown', data && !data.active && 'Activity unknown']
         .filter(Boolean).join(' · ')
       const now = system.Now()
+      seenReviews.Version()
+      const seen = route ? seenReviews.Get(route.id) : {}
       const work = tab === 'threads' && route && data && assignments?.sections.length
         ? assignments.sections.map(({ name, count, rows: members, collapsed }) => {
           const id = `${sessionKey(route)}:${name}`
@@ -338,6 +387,10 @@ export default plugin.defineWindow((ctx) => {
               ui.icon(folded ? 'chevron-right' : 'chevron-down', { size: 12, color: 'icon-weak' }),
             ]),
             ...(folded ? [] : rows(members, {
+              seen, expanded: expandedReports, saving,
+              toggleReport: (id, handoff, unread) => toggleReport(route, id, handoff, unread),
+              review: (id, handoff, action) => review(route, id, handoff, action),
+              openUrl: (url) => system.OpenExternal(url),
               section: name, active: data.active, collapsed: collapsedFor(route), now,
               toggle: (id) => toggle(route, id),
               open: (sessionId) => {
@@ -354,6 +407,7 @@ export default plugin.defineWindow((ctx) => {
           changed.Fire()
         }, waiting, refreshing, refresh),
         ui.box({ h: 1, fill: 'border-weak' }),
+        tab === 'threads' && reviewError && ui.text(reviewError, { px: 16, pt: 8, size: 12, color: 'status-danger', wrap: true }),
         !!warnings && ui.text(warnings, { px: 16, pt: 8, size: 12, color: 'status-warning', wrap: true }),
         ui.col({ key: tab, grow: 1, scrollY: true, px: 8, py: 8, gap: 12 }, tab === 'context' && route && data
           ? [isLead || data.project ? projectBrief(session.title, data.project, {

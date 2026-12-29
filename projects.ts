@@ -21,6 +21,11 @@ type ProjectsInput = { directory: string; archived: boolean; after?: string }
 type ProjectResult = { ok: boolean; project: Project | null; error?: string }
 type ProjectsResult = { items: { sessionID: string; project: Project; available: boolean }[]; next?: string }
 type Scope = Pick<Handoff, 'briefRevision' | 'steeringID'>
+type ReviewInput = Scope & Pick<Handoff, 'updatedAt'> & {
+  sessionID: string
+  ownerID: string
+  action: 'close' | 'reopen'
+}
 type Report = Scope & { updatedAt?: number } & Pick<Handoff, 'summary' | 'evidence' | 'gaps' | 'blocker' | 'nextAction'> & {
   sessionID: string
   reviewState: 'working' | 'review'
@@ -44,6 +49,7 @@ const text = { type: 'string' } as const
 const moment = { type: 'integer', minimum: 0 } as const
 const flag = { type: 'boolean' } as const
 const texts = { type: 'array', items: text } as const
+const expectedScope = { briefRevision: moment, steeringID: text }
 const pins = {
   type: 'array',
   items: {
@@ -92,9 +98,26 @@ export const projectsMethod = {
   },
 }
 
+export const reviewMethod = {
+  input: {
+    type: 'object',
+    properties: {
+      ...expectedScope, updatedAt: moment, sessionID: text, ownerID: text,
+      action: { type: 'string', enum: ['close', 'reopen'] },
+    },
+    required: ['sessionID', 'ownerID', 'action', 'briefRevision', 'steeringID', 'updatedAt'],
+    additionalProperties: false,
+  },
+  output: {
+    type: 'object',
+    properties: { ok: flag, error: text },
+    required: ['ok'],
+    additionalProperties: false,
+  },
+}
+
 const dispositions = { verify: 'verified', close: 'closed', cancel: 'cancelled' } as const
 const terminal = new Set<Handoff['reviewState']>(Object.values(dispositions))
-const expectedScope = { briefRevision: moment, steeringID: text }
 const reject = (error: string) => ({ ok: false, error })
 const nextUpdate = (previous: number) => Math.max(Date.now(), previous + 1)
 const projectKey = (sessionID: string) => `project/${sessionID}`
@@ -131,6 +154,10 @@ function pendingHandoff(briefRevision: number, steeringID: string, updatedAt: nu
 
 function leadRole(info: Info) {
   return !info.parentID && !info.fork && (info.agent === 'crew-lead' || info.agent === 'op-x')
+}
+
+function matchesScope(handoff: HandoffRecord | null, { briefRevision, steeringID }: Scope): handoff is HandoffRecord {
+  return handoff !== null && handoff.briefRevision === briefRevision && handoff.steeringID === steeringID
 }
 
 function sameReport(previous: Handoff, input: Report) {
@@ -171,6 +198,13 @@ export async function registerProjects(ctx: Plugin.Context, notify: () => Promis
       has_parent: Boolean(owner.parentID), has_fork: Boolean(owner.fork),
     })) return null
     return owner
+  }
+
+  async function saveReviewState(leadID: string, ownerID: string, previous: HandoffRecord, reviewState: Handoff['reviewState']) {
+    const handoff = { ...previous, reviewState, updatedAt: nextUpdate(previous.updatedAt) }
+    await storage.set(handoffKey(leadID, ownerID), handoff)
+    await announce()
+    return handoff
   }
 
   async function recoverProject(lead: Info, trustedDispatch = false) {
@@ -261,7 +295,7 @@ export async function registerProjects(ctx: Plugin.Context, notify: () => Promis
       if (!ownerID || !current || input.briefRevision !== current.revision) return reject('Missing assignment or stale brief')
       if (input.action === 'steer') return steer(lead, current, previous, input, messageID)
       const state = dispositions[input.action]
-      if (!state || !previous || previous.briefRevision !== current.revision || previous.steeringID !== input.steeringID)
+      if (!state || !matchesScope(previous, input))
         return reject('Stale steering. Read Crew again.')
       if (previous.reviewState === state) return { ok: true, handoff: showHandoff(previous) }
       if (terminal.has(previous.reviewState) || previous.updatedAt !== input.updatedAt)
@@ -270,9 +304,7 @@ export async function registerProjects(ctx: Plugin.Context, notify: () => Promis
           !previous.evidence.length || previous.steering?.criteria.some((criterion) =>
             !previous.evidence.some((evidence) => evidence.criterion === criterion),
           ))) return reject('Verification requires a current review with evidence for each criterion and no gaps or blockers')
-      const handoff = { ...previous, reviewState: state, updatedAt: nextUpdate(previous.updatedAt) }
-      await storage.set(handoffKey(leadID, ownerID), handoff)
-      await announce()
+      const handoff = await saveReviewState(leadID, ownerID, previous, state)
       return { ok: true, handoff: showHandoff(handoff) }
     })
   }
@@ -291,8 +323,7 @@ export async function registerProjects(ctx: Plugin.Context, notify: () => Promis
         return reject('No matching Crew assignment')
       const current = await storedProject(sessionID)
       const previous = await storedHandoff(sessionID, ownerID)
-      if (!current || !previous || briefRevision !== current.revision || briefRevision !== previous.briefRevision ||
-          steeringID !== previous.steeringID || terminal.has(previous.reviewState))
+      if (!current || briefRevision !== current.revision || !matchesScope(previous, input) || terminal.has(previous.reviewState))
         return reject('Stale handoff. Use the current brief and steering.')
       if (sameReport(previous, input)) return { ok: true, handoff: showHandoff(previous) }
       if (previous.reviewState !== 'pending' || input.updatedAt !== undefined) {
@@ -409,6 +440,30 @@ export async function registerProjects(ctx: Plugin.Context, notify: () => Promis
         await storage.set(projectKey(sessionID), current)
         await announce()
         return { ok: true, project: showProject(current) }
+      })
+    },
+    async review(value: unknown, ready: (ownerID: string) => Promise<boolean>) {
+      const input = value as ReviewInput
+      const { sessionID, ownerID, action, briefRevision, steeringID, updatedAt } = input
+      if (!validSessionId(sessionID) || !validSessionId(ownerID) || !nonblank(steeringID) ||
+          !nonnegativeInteger(briefRevision) || !nonnegativeInteger(updatedAt) || (action !== 'close' && action !== 'reopen'))
+        return reject('Invalid review action')
+      return serializeStorage(sessionID, async () => {
+        const lead = await info(sessionID)
+        if (!lead || !leadRole(lead) || lead.location.directory !== ctx.location.directory) return reject('Invalid lead or directory')
+        if (!(await linkedOwner(lead, ownerID))) return reject('No matching Crew assignment')
+        const current = await storedProject(sessionID)
+        const previous = await storedHandoff(sessionID, ownerID)
+        if (!current || briefRevision !== current.revision || !matchesScope(previous, input) || updatedAt !== previous.updatedAt)
+          return reject('Stale review. Refresh Crew.')
+        const { reviewState, summary, blocker } = previous
+        const canTransition = action === 'close'
+          ? reviewState === 'review'
+          : reviewState === 'closed' || reviewState === 'verified'
+        if (!canTransition || !nonblank(summary) || blocker !== null) return reject('Assignment has no eligible review')
+        if (!(await ready(ownerID))) return reject('Cannot confirm the assignment is idle with no pending native requests. Refresh Crew.')
+        await saveReviewState(sessionID, ownerID, previous, action === 'close' ? 'closed' : 'review')
+        return { ok: true }
       })
     },
     async projects(value: unknown): Promise<ProjectsResult> {

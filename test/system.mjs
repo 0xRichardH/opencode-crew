@@ -4,7 +4,7 @@ import { nestedPendingChecks, pendingChecks, pendingReadFixture } from './pendin
 import { fetchChecks } from './fetch.mjs'
 import { panelChecks } from './panel.mjs'
 import { sidebarChecks } from './sidebar.mjs'
-import { emptyProjectChecks, projectChecks, projectLifecycleChecks } from './projects.mjs'
+import { emptyProjectChecks, projectChecks, projectLifecycleChecks, projectReviewNativeChecks } from './projects.mjs'
 import { checkFreshStorage, storageChecks, storageFixture } from './storage.mjs'
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
@@ -626,7 +626,7 @@ try {
   await eventually(async () => (await api('plugin', undefined, other)).some((plugin) =>
     plugin.id === 'crew' && plugin.state.status === 'active',
   ))
-  await verifyProjectRestart(adopted)
+  const verifyReopenedRestart = await verifyProjectRestart(adopted)
   await verify()
   await verifyPairs()
   console.log('Verified restart')
@@ -638,6 +638,7 @@ try {
   assert.equal(worker.children[0].id, nested.id)
   assert.equal(worker.children[0].outcome, 'succeeded')
   console.log('Verified nested and paginated workers')
+  await projectReviewNativeChecks({ api, pending, a, first, worker: nested, other, wait, faults })
 
   const orderedLead = await create('Ordering and unavailable check')
   const olderRoot = await dispatch(orderedLead, 'older-root', home, 'Older task')
@@ -666,6 +667,10 @@ try {
   withoutGoogle.plugins = [storage.plugin, pstackFixture]
   writeFileSync(config + '/opencode.json', JSON.stringify(withoutGoogle))
   await start()
+  await eventually(async () => (await api('plugin', undefined, other)).some((plugin) =>
+    plugin.id === 'crew' && plugin.state.status === 'active',
+  ))
+  await verifyReopenedRestart()
   const fallbackRoles = await settings()
   assert.equal(fallbackRoles.find((a) => a.id === 'crew-lead').model, undefined)
   assert.equal(fallbackRoles.find((a) => a.id === 'crew-coordinator').model, undefined)

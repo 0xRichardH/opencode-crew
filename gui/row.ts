@@ -80,7 +80,7 @@ export function latestUpdated(row: Row): number {
   return latest
 }
 
-export function sortRoots(roots: Row[], active: Activity): Row[] {
+export function sortRoots(roots: Row[], active: Activity, handoffs: Record<string, Handoff> = {}): Row[] {
   return [...roots].sort((a, b) => {
     if (!!a.directory !== !!b.directory) return a.directory ? -1 : 1
     const ap = countPending(a).total > 0
@@ -89,8 +89,8 @@ export function sortRoots(roots: Row[], active: Activity): Row[] {
     const aa = isSubtreeActive(a, active)
     const ba = isSubtreeActive(b, active)
     if (aa !== ba) return aa ? -1 : 1
-    const au = ap || aa ? latestUpdated(a) : a.updated
-    const bu = bp || ba ? latestUpdated(b) : b.updated
+    const au = ap || aa ? latestUpdated(a) : Math.max(a.updated, handoffs[a.id]?.updatedAt ?? 0)
+    const bu = bp || ba ? latestUpdated(b) : Math.max(b.updated, handoffs[b.id]?.updatedAt ?? 0)
     if (au !== bu) return bu - au
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
   })
@@ -122,6 +122,29 @@ export function group(
   if (activity === 'Unknown' || !pending.complete || blocker) return 'Unknown'
   if (disposition === 'review') return 'Ready for review'
   return done ? 'Done' : 'Unknown'
+}
+
+export type ReviewAction = 'close' | 'reopen'
+
+function requestOwner(row: Row): string | undefined {
+  if (row.forms || row.permissions) return row.id
+  for (const child of row.children ?? []) {
+    const id = requestOwner(child)
+    if (id) return id
+  }
+}
+
+export function rowAction(row: Row, section: Group, handoff: Handoff | undefined, seen: number):
+  { sessionID: string } | { unread: boolean; action?: ReviewAction } {
+  const sessionID = requestOwner(row)
+  if (sessionID) return { sessionID }
+  if (!handoff || section === 'Needs you' || section === 'Unknown') return { sessionID: row.id }
+  const review = section === 'Ready for review' && handoff.reviewState === 'review'
+  const done = section === 'Done' && (handoff.reviewState === 'closed' || handoff.reviewState === 'verified')
+  return {
+    unread: review && handoff.updatedAt > seen,
+    action: review ? 'close' : done && handoff.summary && !handoff.blocker ? 'reopen' : undefined,
+  }
 }
 
 export function assignmentView(

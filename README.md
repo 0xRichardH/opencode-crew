@@ -10,7 +10,9 @@ In Desktop, choose **Preferences → Layout → Sidebar**. Select the lead's ser
 
 In `/crew`, select **Context** → **Edit brief** to change the goal, instructions or labeled paths and URLs. Each saved change advances the brief revision. Pins grant no access. The bundled lead sends the relevant pins with each assignment and reuses the same coordinator for revisions. Earlier reports stay visible as history until new steering replaces them. An older brief or steering message cannot close current work.
 
-The **Threads** tab groups each assignment once. Its badge counts assignments waiting on you. Expand a worker tree to find the session that needs a response. Select the document icon for handoff evidence and gaps.
+The **Threads** tab groups each assignment once. Its badge counts assignments waiting on you. Select a row in **Ready for review**, **Working** or **Done** to read its handoff inline. A blue dot marks a new or updated review. Reading clears the dot. Choose **Open session** for the full transcript.
+
+Select **Mark done** to close a review yourself. Crew preserves the evidence and records the review as closed. Only the lead’s verification marks evidence as verified. Use **Reopen** to return a completed review to the queue. New steering starts another round of work.
 
 | Group | Meaning |
 | --- | --- |
@@ -31,7 +33,7 @@ Crew registers its own agents and command from the bundled [prompts](prompts/). 
 
 ## Respond to a request
 
-The coordinator asks the lead directly. The lead answers within the brief or asks you in the lead conversation. For a native form or permission, expand the assignment and select the worker that owns the request. Respond in that session. A chat reply cannot grant a permission or override a denial. The panel tab counts native requests across the whole worker tree.
+The coordinator asks the lead directly. The lead answers within the brief or asks you in the lead conversation. Select a waiting assignment to open the session that owns its first pending form or permission. Expand the worker tree to choose a specific request. Respond in that session. A chat reply cannot grant a permission or override a denial. The panel tab counts native requests across the whole worker tree.
 
 ![Crew in an isolated Rune session with a running assignment, a pending question, and an expanded worker](docs/crew.png)
 
