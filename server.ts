@@ -138,21 +138,38 @@ export default Plugin.define({
       console.warn('Crew activity events unavailable', error)
     })
 
-    async function children(parentID: string, depth: number, visited: Set<string>): Promise<RawRow[]> {
-      if (depth >= maxDepth) return []
+    async function children(parentID: string, depth: number, visited: Set<string>) {
+      if (depth >= maxDepth) return { children: null }
       const result: Info[] = []
+      const cursors = new Set<string>()
       let cursor: string | undefined
+      let incomplete = false
       do {
-        const page = await ctx.session.list({ parentID, cursor })
+        const page = await ctx.session.list({ parentID, cursor }).catch(() => null)
+        if (!page) {
+          incomplete = true
+          break
+        }
         for (const item of page.data) {
-          if (!visited.has(item.id)) {
-            visited.add(item.id)
-            result.push(item)
+          if (visited.has(item.id)) {
+            incomplete = true
+            continue
           }
+          visited.add(item.id)
+          result.push(item)
         }
         cursor = page.cursor?.next ?? undefined
+        if (cursor && cursors.has(cursor)) {
+          incomplete = true
+          break
+        }
+        if (cursor) cursors.add(cursor)
       } while (cursor)
-      return mapLimit(result, boardConcurrency, (item) => row(item, depth + 1, visited))
+      if (incomplete && !result.length) return { children: null }
+      return {
+        children: await mapLimit(result, boardConcurrency, (item) => row(item, depth + 1, visited)),
+        childrenIncomplete: incomplete || undefined,
+      }
     }
 
     async function row(info: Info, depth: number, visited: Set<string>): Promise<RawRow> {
@@ -163,7 +180,7 @@ export default Plugin.define({
           .then((r) => r.length)
           .catch(() => null),
         pendingPermissions(info).catch(() => null),
-        children(sessionID, depth, visited).catch(() => null),
+        children(sessionID, depth, visited),
       ])
       return {
         id: sessionID,
@@ -176,7 +193,7 @@ export default Plugin.define({
         permissions: permissions || null,
         active: isActive(info),
         updated: info.time.updated,
-        children: descendants,
+        ...descendants,
       }
     }
 
@@ -240,7 +257,7 @@ export default Plugin.define({
               const members = new Set<string>()
               function collect(node: RawRow): boolean {
                 members.add(node.id)
-                return !changed.has(node.id) && node.forms !== null && !!node.children?.every(collect)
+                return !changed.has(node.id) && node.forms !== null && !node.childrenIncomplete && !!node.children?.every(collect)
               }
               if (collect(root)) hidden.set(root.id, { row: { ...root, children: [] }, members })
             }

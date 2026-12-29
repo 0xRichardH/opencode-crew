@@ -354,6 +354,7 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         permissions: .None
         active: false
         updated: 50
+        childrenIncomplete: .None
         children: .Some([])
     }
     let pending_via_child = RawNode {
@@ -367,6 +368,7 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         permissions: .None
         active: false
         updated: 10
+        childrenIncomplete: .None
         children: .Some([blocked_child])
     }
     let active_root = RawNode {
@@ -380,6 +382,7 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         permissions: .None
         active: true
         updated: 20
+        childrenIncomplete: .None
         children: .Some([])
     }
     let newer_idle = RawNode {
@@ -393,6 +396,7 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         permissions: .None
         active: false
         updated: 300
+        childrenIncomplete: .None
         children: .Some([])
     }
     let older_idle = RawNode {
@@ -406,6 +410,7 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         permissions: .None
         active: false
         updated: 100
+        childrenIncomplete: .None
         children: .Some([])
     }
     let missing = RawNode {
@@ -419,6 +424,7 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         permissions: .None
         active: true
         updated: 999
+        childrenIncomplete: .None
         children: .Some([])
     }
     let output = board(BoardInput { includeOlder: false, roots: [missing, older_idle, newer_idle, active_root, pending_via_child] })
