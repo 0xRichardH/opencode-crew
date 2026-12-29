@@ -71,28 +71,12 @@ export function checkFreshStorage({ read }) {
   assert.deepEqual(after, { schemaVersion: 2 })
 }
 
-export async function storageChecks({ storage, start, stop, api, call, sessionID, ownerID }) {
-  const id = 'fixture-storage-upgrade'
-  for (const [session, input] of [
-    [ownerID, { action: 'ask', sessionID, id, question: 'Which format should we keep?', choices: ['CSV', 'JSON'] }],
-    [sessionID, { action: 'escalate', ownerID, id, revision: 1, basis: 'The format needs a decision.' }],
-  ]) {
-    const result = await call(session, `storage-${input.action}`, 'execute', {
-      code: `return await tools.crew_report(${JSON.stringify(input)})`,
-    })
-    assert.equal(JSON.parse(result).ok, true, result)
-  }
-  const inbox = async () => (await api('rpc/crew/board', { input: { sessionID } })).decisions
-  const decisions = await inbox()
-  assert.equal(decisions.find((item) => item.id === id)?.stage, 'inbox')
-
+export async function storageChecks({ storage, start, stop, api, sessionID, ownerID }) {
   const restart = async (name, scenario, status = 'active') => {
     await stop()
     storage.configure(scenario)
     const state = await start(status, storage.plugin)
-    if (status === 'active') {
-      assert.deepEqual(await inbox(), decisions, name)
-    } else {
+    if (status !== 'active') {
       assert.match(state.error, /Crew storage upgrade failed/, name)
       assert.ok(!(await api('agent')).some(({ id }) => id === 'crew-lead' || id === 'crew-coordinator'), name)
       assert.ok(!(await api('command')).some(({ name }) => name === 'crew-checkin' || name === 'setup-crew'), name)
@@ -110,8 +94,6 @@ export async function storageChecks({ storage, start, stop, api, call, sessionID
   assert.equal(schemaVersion, 2)
   assert.ok(records.models)
   assert.equal(records[`dispatch/${sessionID}/${ownerID}`], ownerID)
-  const decisionKey = `messages/${sessionID}/${ownerID}/${id}`
-  assert.equal(records[decisionKey].decision.stage, 'inbox')
   const projectKey = `project/${sessionID}`
   const handoffKey = `handoff/${sessionID}/${ownerID}`
   assert.ok(records[projectKey])
@@ -150,14 +132,8 @@ export async function storageChecks({ storage, start, stop, api, call, sessionID
       status: 'failed',
     },
     {
-      name: 'malformed legacy Inbox record',
-      scenario: { set: { [decisionKey]: { decision: null } }, remove: ['schemaVersion'] },
-      before: { ...records, [decisionKey]: { decision: null } },
-      status: 'failed',
-    },
-    {
       name: 'migration write failure',
-      scenario: { set: { [decisionKey]: records[decisionKey] }, failWrite: true },
+      scenario: { remove: ['schemaVersion'], failWrite: true },
       before: records,
       status: 'failed',
       writeFailed: true,

@@ -115,27 +115,25 @@ export function panelChecks() {
   const project = { revision: 2 }
   const review = { briefRevision: 2, reviewState: 'review', summary: 'Ready to check', blocker: null }
   const verified = { ...review, reviewState: 'verified' }
-  const decide = (row, active, handoff, decisions = []) =>
-    group(row, active, decisions, project, handoff ? { [row.id]: handoff } : {})
-  assert.equal(decide(parent, null, verified), 'Needs you')
-  assert.equal(decide(partialTree, { ses_grandchild: {} }, verified), 'Working')
-  assert.equal(decide(partialTree, {}, verified), 'Unknown')
-  assert.equal(decide(folded, null, review), 'Unknown')
-  assert.equal(decide(folded, {}, { ...review, briefRevision: 1 }), 'Unknown')
-  assert.equal(decide(folded, {}, undefined), 'Unknown')
-  assert.equal(decide(folded, {}, { ...review, blocker: 'human', reviewState: 'working' }), 'Needs you')
-  assert.equal(decide(folded, null, { ...review, blocker: 'external', reviewState: 'working', nextAction: 'Check build' }), 'Working')
-  assert.equal(decide(folded, {}, review), 'Ready for review')
-  assert.equal(decide(folded, {}, review, [{ ownerID: worker.id, stage: 'inbox' }]), 'Ready for review')
-  assert.equal(decide(folded, {}, verified, [{ ownerID: folded.id, stage: 'inbox' }]), 'Needs you')
-  assert.equal(decide(folded, {}, verified), 'Done')
-  assert.equal(decide(folded, {}, { ...review, blocker: 'human', reviewState: 'cancelled' }), 'Done')
+  const classify = (row, active, handoff) =>
+    group(row, active, project, handoff ? { [row.id]: handoff } : {})
+  assert.equal(classify(parent, null, verified), 'Needs you')
+  assert.equal(classify(partialTree, { ses_grandchild: {} }, verified), 'Working')
+  assert.equal(classify(partialTree, {}, verified), 'Unknown')
+  assert.equal(classify(folded, null, review), 'Unknown')
+  assert.equal(classify(folded, {}, { ...review, briefRevision: 1 }), 'Unknown')
+  assert.equal(classify(folded, {}, undefined), 'Unknown')
+  assert.equal(classify(folded, {}, { ...review, blocker: 'human', reviewState: 'working' }), 'Needs you')
+  assert.equal(classify(folded, null, { ...review, blocker: 'external', reviewState: 'working', nextAction: 'Check build' }), 'Working')
+  assert.equal(classify(folded, {}, review), 'Ready for review')
+  assert.equal(classify(folded, {}, verified), 'Done')
+  assert.equal(classify(folded, {}, { ...review, blocker: 'human', reviewState: 'cancelled' }), 'Done')
 
   const history = inactive.map((row) => makeRow({ id: row.id, updated: row.updated }))
   const oldReview = makeRow({ id: 'ses_old_review', updated: -1 })
   const oldRequest = makeRow({ id: 'ses_old_request', updated: -1, permissions: 1 })
   const roots = sortRoots([...history, oldReview, oldRequest], {})
-  const list = (includeOlder) => assignmentView(roots, {}, [], project, { [oldReview.id]: review }, includeOlder)
+  const list = (includeOlder) => assignmentView(roots, {}, project, { [oldReview.id]: review }, includeOlder)
   const recent = list(false)
   assert.deepEqual(recent.sections.map(({ name, count }) => [name, count]), [
     ['Needs you', 1], ['Working', 0], ['Ready for review', 1], ['Unknown', 10], ['Done', 0],

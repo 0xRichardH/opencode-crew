@@ -4,7 +4,6 @@ import { nestedPendingChecks, pendingChecks, pendingReadFixture } from './pendin
 import { fetchChecks } from './fetch.mjs'
 import { panelChecks } from './panel.mjs'
 import { sidebarChecks } from './sidebar.mjs'
-import { decisionChecks } from './decisions.mjs'
 import { emptyProjectChecks, projectChecks, projectLifecycleChecks } from './projects.mjs'
 import { checkFreshStorage, storageChecks, storageFixture } from './storage.mjs'
 import assert from 'node:assert/strict'
@@ -228,7 +227,8 @@ try {
   const modelRequests = () => modelRequestCount
   await emptyProjectChecks({ api, home, emptyLead, modelRequests })
   checkFreshStorage(storage)
-  assert.deepEqual((await api('rpc/crew/board', { input: { sessionID: emptyLead } })).decisions, [])
+  const emptyBoard = await api('rpc/crew/board', { input: { sessionID: emptyLead } })
+  assert.deepEqual(Object.keys(emptyBoard).sort(), ['handoffs', 'olderCount', 'project', 'roots'])
   const agents = await api('agent')
   const role = (id) => agents.find((agent) => agent.id === id)
   for (const [name, legacy] of [
@@ -606,7 +606,6 @@ try {
   await pendingChecks({ api, pending, board, a, first, wait })
   console.log('Verified cross-project question and permission lifecycle')
   const captureProjects = await projectLifecycleChecks({ api, call, wait, home, other, modelRequests, ...fixtureProjects })
-  const retryDecision = await decisionChecks({ api, call, wait, a: leadID, b, first: ownerID, second, decoy })
   await api(`session/${a}/compact`, {})
   await wait(a)
   assert.ok(
@@ -630,7 +629,6 @@ try {
   await verifyProjectRestart(adopted)
   await verify()
   await verifyPairs()
-  await retryDecision()
   console.log('Verified restart')
   const nested = await nestedPendingChecks({ api, pending, call, a, first, child, other, wait, faults })
   for (let i = 0; i < 51; i++) await api('session', { parentID: first, title: 'Another worker' })
@@ -681,7 +679,7 @@ try {
 
   await olderChecks({ api, create, dispatch, home, other, pending, wait, eventually })
   console.log('Verified older assignment limits and live activity, form, and permission changes')
-  await storageChecks({ storage, start, stop, api, call, sessionID: b, ownerID: second })
+  await storageChecks({ storage, start, stop, api, sessionID: b, ownerID: second })
 } finally {
   clearTimeout(timeout)
   await stop()

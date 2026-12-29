@@ -206,28 +206,14 @@ export async function nestedPendingChecks({ api, pending, call, a, first, child,
   assert.deepEqual((await state()).count, { own: 0, children: 0, total: 0, complete: true })
   console.log('Verified folded grandchild activity and independent activity, form, permission, and worker read failures against the isolated server')
 
-  const id = 'project-worker-read-choice'
-  const decision = (sessionID, marker, input) => call(sessionID, marker, 'execute', {
-    code: `return await tools.crew_report(${JSON.stringify({ id, ...input })})`,
-  }).then(JSON.parse)
-  const question = 'Should the worker read the fixture file if authorized?'
-  assert.equal((await decision(first, 'project-worker-read-ask', {
-    action: 'ask', sessionID: a, question, choices: ['Proceed if authorized', 'Skip the read'],
-  })).ok, true)
-  await wait(a)
-  assert.equal((await decision(a, 'project-worker-read-escalate', {
-    action: 'escalate', ownerID: first, revision: 1, basis: 'The optional source needs your decision.',
-  })).ok, true)
-  const answer = { sessionID: a, ownerID: first, id, revision: 2, action: 'answer', choice: 0 }
-  const answerRpc = () => api('rpc/crew/decision', { input: answer })
-  assert.equal((await answerRpc()).ok, true)
+  const guidance = 'Check the optional source only if the worker receives native permission.'
+  const reply = async (marker) => call(a, marker, 'execute', {
+    code: `return await tools.opencode.session.prompt({sessionID:${JSON.stringify(first)},text:${JSON.stringify(guidance)},queue:true})`,
+  })
+  await reply('project-direct-guidance')
   await wait(first)
-  const receipts = async () => (await read(`session/${first}/message`)).filter((message) =>
-    message.type === 'user' && message.text.includes(`"id":"${id}"`) && message.text.includes('Proceed if authorized'),
-  )
-  const [receipt, ...duplicates] = await receipts()
-  assert.deepEqual(duplicates, [])
-  assert.equal(receipt.metadata?.sessionOrigin?.sessionID, a)
+  const message = (await read(`session/${first}/message`)).find((entry) => entry.text === guidance)
+  assert.equal(message.metadata.sessionOrigin.sessionID, a)
 
   const marker = 'projects-nested-protected-read'
   const file = join(other, 'nested-worker.env')
@@ -258,8 +244,8 @@ export async function nestedPendingChecks({ api, pending, call, a, first, child,
 
   await api(`${permissionPath}/${permission.id}/reply`, { decision: 'reject', message: 'Do not read the fixture file.' }, other)
   await wait(worker.id)
-  assert.equal((await answerRpc()).ok, false)
-  assert.deepEqual(await receipts(), [receipt])
+  await reply('project-replayed-guidance')
+  await wait(first)
   assert.deepEqual(await read(permissionPath), [])
   assert.deepEqual((await state()).count, { own: 0, children: 0, total: 0, complete: true })
   const outcome = (await read(`${sessionPath}/message`)).flatMap((message) => message.content ?? [])
@@ -267,6 +253,6 @@ export async function nestedPendingChecks({ api, pending, call, a, first, child,
   assert.equal(outcome.length, 1)
   assert.match(JSON.stringify(outcome[0].state), /denied|rejected|Do not read the fixture file/i)
   assert.ok(!JSON.stringify(outcome[0].state).includes(protectedText))
-  console.log('Verified nested native permission routing and denial after a positive Crew choice, with no duplicate request or receipt')
+  console.log('Verified nested native permission routing and denial despite repeated direct guidance, with no duplicate request')
   return worker
 }

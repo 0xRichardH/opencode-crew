@@ -214,9 +214,9 @@ export async function projectLifecycleChecks({ api, call, wait, a, b, first, sec
   })
   const verify = ({ briefRevision, steeringID, updatedAt }) => ({ action: 'verify', ownerID: first, briefRevision, steeringID, updatedAt })
   const assignmentGroup = async (lead, directory) => {
-    const { roots, decisions, project, handoffs } = await board(api, lead)
+    const { roots, project, handoffs } = await board(api, lead)
     const [assignment] = await loadPermissions(roots, (path, directory) => api(path.slice(5), undefined, directory))
-    return group(assignment, await api('session/active', undefined, directory), decisions, project, handoffs)
+    return group(assignment, await api('session/active', undefined, directory), project, handoffs)
   }
   assert.equal((await handoffTool(second, 'project-crossed-handoff', report(current))).ok, false)
   assert.equal((await handoffTool(first, 'project-stale-brief', report(initial))).ok, false)
@@ -244,28 +244,7 @@ export async function projectLifecycleChecks({ api, call, wait, a, b, first, sec
   assert.deepEqual((await board(api, a)).handoffs[first], accepted.handoff)
   assert.equal(await assignmentGroup(a, other), 'Done')
   assert.deepEqual((await board(api, b)).handoffs, separateBoard.handoffs)
-  assert.deepEqual((await board(api, b)).decisions, separateBoard.decisions)
   console.log('Verified scoped steering, selected pins, stale handoffs, and explicit review verification')
-
-  const id = 'project-unanswered-choice'
-  const question = 'When should support publish the release notes?'
-  const choices = ['With the release', 'After rollout']
-  const asked = await tool(first, 'project-ask-choice', 'crew_report', { action: 'ask', sessionID: a, id, question, choices })
-  assert.equal(asked.ok, true)
-  await wait(a)
-  const escalated = await tool(a, 'project-escalate-choice', 'crew_report', {
-    action: 'escalate', ownerID: first, id, revision: 1, basis: 'Publication timing needs the operator.',
-  })
-  assert.equal(escalated.ok, true)
-  const decision = (await board(api, a)).decisions.find((item) => item.id === id)
-  assert.equal(decision.stage, 'inbox')
-  assert.equal(decision.choice, null)
-  assert.equal(decision.ownerID, first)
-  assert.equal(decision.question, question)
-  assert.deepEqual(decision.choices, choices)
-  assert.ok(!(await board(api, b)).decisions.some((item) => item.id === id))
-  assert.equal(await assignmentGroup(a, other), 'Needs you')
-  assert.equal(await assignmentGroup(b, home), 'Unknown')
 
   return async (workerID) => {
     const formPath = `session/${workerID}/form`
@@ -273,6 +252,8 @@ export async function projectLifecycleChecks({ api, call, wait, a, b, first, sec
       title: 'Resume after the fixture restart',
       fields: [{ key: 'answer', type: 'string', required: true }],
     }, other)
+    assert.equal(await assignmentGroup(a, other), 'Needs you')
+    assert.equal(await assignmentGroup(b, home), 'Unknown')
     const saved = await board(api, a)
     assert.equal(saved.roots[0].children.find(({ id }) => id === workerID).forms, 1)
     const separate = await board(api, b)
@@ -284,7 +265,6 @@ export async function projectLifecycleChecks({ api, call, wait, a, b, first, sec
       const restored = await board(api, a)
       assert.deepEqual(restored.project, archived.project)
       assert.deepEqual(restored.handoffs, saved.handoffs)
-      assert.deepEqual(restored.decisions, saved.decisions)
       assert.deepEqual(restored.roots.map(({ id }) => id), [first])
       assert.equal(restored.roots[0].forms, forms.length)
       assert.equal((await api(`session/${first}/permission`, undefined, other)).length, permissions.length)
@@ -300,19 +280,17 @@ export async function projectLifecycleChecks({ api, call, wait, a, b, first, sec
       }
       const projectKey = `project/${a}`
       const handoffKey = `handoff/${a}/${first}`
-      const decisionKey = `messages/${a}/${first}/${id}`
       assert.equal(snapshot.after.schemaVersion, 2)
-      for (const key of [projectKey, handoffKey, decisionKey, `dispatch/${a}/${first}`])
+      for (const key of [projectKey, handoffKey, `dispatch/${a}/${first}`])
         assert.deepEqual(snapshot.after[key], snapshot.original[key], key)
       assert.equal(snapshot.after[`dispatch/${a}/${first}`], first)
-      assert.deepEqual(snapshot.after[decisionKey].decision, decision)
       const { directory, ...storedProject } = snapshot.after[projectKey]
       const { steering, ...storedHandoff } = snapshot.after[handoffKey]
       assert.equal(directory, home)
       assert.deepEqual(storedProject, restored.project)
       assert.deepEqual(storedHandoff, restored.handoffs[first])
       assert.equal(steering.delivery, 'delivered')
-      console.log('Verified compaction and restart preserve the project, assignment IDs, report evidence, unanswered inbox decision, and outgoing messages')
+      console.log('Verified compaction and restart preserve the project, assignment IDs, report evidence and outgoing messages while refreshing native forms')
 
       assert.ok(!(await projects(api, home)).some((item) => item.sessionID === a))
       assert.deepEqual((await projects(api, home, true)).find((item) => item.sessionID === a), {

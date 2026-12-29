@@ -1,5 +1,4 @@
 import ui from '@opencode/ui'
-import type { Decision } from './decision'
 import type { Project, Handoff } from './project'
 import { activityMap, countPending, group, loadPermissions, type Row } from './row'
 import { LEAD_AGENTS } from './panel'
@@ -7,7 +6,7 @@ import { LEAD_AGENTS } from './panel'
 type Route = { server: string; directory: string; archived: boolean; after?: string }
 type Item = { sessionID: string; project: Project; available: boolean }
 type Page = { items: Item[]; next?: string }
-type Board = { roots: Row[]; project: Project; decisions: Decision[]; handoffs: Record<string, Handoff> }
+type Board = { roots: Row[]; project: Project; handoffs: Record<string, Handoff> }
 type Summary = Item & { counts?: string; warning?: string }
 
 export function registerSidebar(ctx: WindowContext) {
@@ -39,7 +38,7 @@ export function registerSidebar(ctx: WindowContext) {
       const counts = { 'Needs you': 0, Working: 0, 'Ready for review': 0, Unknown: 0, Done: 0 }
       let incomplete = false
       for (const row of roots) {
-        counts[group(row, active, board.decisions, board.project, board.handoffs)]++
+        counts[group(row, active, board.project, board.handoffs)]++
         if (!countPending(row).complete) incomplete = true
       }
       return {

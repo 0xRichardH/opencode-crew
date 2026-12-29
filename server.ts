@@ -1,5 +1,4 @@
 import { Plugin, Rpc } from '@opencode/plugin'
-import { decisionMethod, registerDecisions } from './decisions.ts'
 import { projectMethod, projectsMethod, registerProjects } from './projects.ts'
 import { registerRoles } from './roles.ts'
 import { migrateStorage } from './storage.ts'
@@ -18,7 +17,6 @@ const crew = Rpc.define({
   methods: {
     project: projectMethod,
     projects: projectsMethod,
-    decision: decisionMethod,
     board: {
       input: {
         type: 'object',
@@ -31,18 +29,16 @@ const crew = Rpc.define({
         properties: {
           project: { type: ['object', 'null'] },
           handoffs: { type: 'object' },
-          decisions: { type: 'array' },
           roots: { type: 'array' },
           olderCount: { type: 'integer', minimum: 0 },
         },
-        required: ['project', 'handoffs', 'decisions', 'roots', 'olderCount'],
+        required: ['project', 'handoffs', 'roots', 'olderCount'],
       },
     },
   },
   events: {
     project: { schema: { type: 'object', properties: {} } },
     models: { schema: { type: 'object', properties: {} } },
-    decision: { schema: { type: 'object', properties: {} } },
   },
 })
 
@@ -224,7 +220,6 @@ export default Plugin.define({
       children: null,
     })
 
-    const decisions = await registerDecisions(ctx, () => registration.events.emit('decision', {}))
     async function assignments(sessionID: string, includeOlder: boolean) {
       const prefix = dispatchPrefix(sessionID)
       if (!prefix) return { roots: [], ids: [], olderCount: 0 }
@@ -283,13 +278,12 @@ export default Plugin.define({
     const registration = await ctx.rpc.register(crew, {
       project: projects.project,
       projects: projects.projects,
-      decision: decisions.decision,
       async board(input) {
         const { sessionID, includeOlder = false } = input as { sessionID: string; includeOlder?: boolean }
-        if (!validSessionId(sessionID)) return { roots: [], decisions: [], olderCount: 0, project: null, handoffs: {} }
+        if (!validSessionId(sessionID)) return { roots: [], olderCount: 0, project: null, handoffs: {} }
         const { ids, ...result } = await assignments(sessionID, includeOlder)
         const state = await projects.read(sessionID, ids)
-        return { ...result, ...state, decisions: await decisions.list(sessionID, new Set(ids)) }
+        return { ...result, ...state }
       },
     })
     const close = await registerRoles(ctx, () => registration.events.emit('models', {}), async (sessionID) =>

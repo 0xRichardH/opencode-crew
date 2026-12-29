@@ -36,7 +36,7 @@ export async function sidebarChecks() {
       if (method === 'board') {
         assert.equal(input.includeOlder, true)
         const roots = [{ id: 'ses_owner', directory: '/worker', forms: 1, permissions: null, children: [] }]
-        return { ok: true, json: { output: { project, roots, decisions: [], handoffs: {} } } }
+        return { ok: true, json: { output: { project, roots, handoffs: {} } } }
       }
       assert.equal(method, 'projects')
       assert.equal(input.directory, options.directory)

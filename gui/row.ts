@@ -1,4 +1,3 @@
-import type { Decision } from './decision'
 import type { Handoff, Project } from './project'
 
 export type Row = {
@@ -107,7 +106,6 @@ export function currentHandoff(handoff: Handoff | undefined, project: Project | 
 export function group(
   row: Row,
   active: Activity,
-  decisions: Decision[],
   project: Project | null,
   handoffs: Record<string, Handoff>,
 ): Group {
@@ -116,8 +114,7 @@ export function group(
   const disposition = handoff?.reviewState
   const done = disposition === 'verified' || disposition === 'closed' || disposition === 'cancelled'
   const blocker = done ? null : handoff?.blocker
-  if (pending.total > 0 || blocker === 'human' ||
-    decisions.some((decision) => decision.ownerID === row.id && decision.stage === 'inbox')) return 'Needs you'
+  if (pending.total > 0 || blocker === 'human') return 'Needs you'
 
   const activity = rowActivity(row, active, true)
   if (activity === 'Running' ||
@@ -130,7 +127,6 @@ export function group(
 export function assignmentView(
   roots: Row[],
   active: Activity,
-  decisions: Decision[],
   project: Project | null,
   handoffs: Record<string, Handoff>,
   includeOlder: boolean,
@@ -138,7 +134,7 @@ export function assignmentView(
   let idle = 0
   let olderCount = 0
   const assignments = roots.map((row) => {
-    const name = group(row, active, decisions, project, handoffs)
+    const name = group(row, active, project, handoffs)
     const quiet = (name === 'Done' || name === 'Unknown') && countPending(row).complete && active !== null
     const older = quiet && ++idle > 8
     if (older) olderCount++

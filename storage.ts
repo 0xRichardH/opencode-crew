@@ -1,6 +1,6 @@
 import type { Plugin } from '@opencode/plugin'
 import type { Handoff, Pin, Project } from './gui/project.ts'
-import { dispatchKey, readChoices, validSessionId, validStoredDecision } from './wasm.ts'
+import { dispatchKey, readChoices, validSessionId } from './wasm.ts'
 
 type Storage = Plugin.Context['storage']
 const marker = 'schemaVersion'
@@ -92,12 +92,6 @@ async function adoptVersionOne(storage: Storage) {
         const [, lead, owner] = key.split('/')
         if (!lead || !owner || key !== dispatchKey(lead, owner) || value !== owner)
           throw new Error(`Invalid Crew dispatch. Repair or restore ${key} before retrying.`)
-      } else if (key.startsWith('messages/')) {
-        const [, lead, owner] = key.split('/')
-        if (!validStoredDecision(key, value) || (await storage.get(dispatchKey(lead, owner))) !== owner)
-          throw new Error(
-            `Invalid Crew decision or missing dispatch. Repair or restore ${key} before retrying.`,
-          )
       }
     }
     after = page.next
