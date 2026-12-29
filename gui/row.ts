@@ -1,3 +1,6 @@
+import type { Decision } from './decision'
+import type { Handoff, Project } from './project'
+
 export type Row = {
   id: string
   title: string
@@ -8,12 +11,14 @@ export type Row = {
   permissions: number | null
   updated: number
   children: Row[] | null
+  childrenIncomplete?: boolean
 }
 
 export type PendingCounts = {
   own: number
   children: number
   total: number
+  complete: boolean
 }
 
 export type StatusBadge = {
@@ -25,18 +30,45 @@ export type StatusBadge = {
 
 export function countPending(row: Row): PendingCounts {
   const own = (row.forms ?? 0) + (row.permissions ?? 0)
-  const children = (row.children ?? []).reduce((sum, child) => sum + countPending(child).total, 0)
-  return { own, children, total: own + children }
+  const children = totalPending(row.children ?? [])
+  const complete = Boolean(row.directory) && row.forms !== null && row.permissions !== null &&
+    row.children !== null && !row.childrenIncomplete && children.complete
+  return { own, children: children.total, total: own + children.total, complete }
 }
 
-export function totalPending(roots: Row[]): number {
-  return roots.reduce((sum, row) => sum + countPending(row).total, 0)
+export function totalPending(roots: Row[]): Pick<PendingCounts, 'total' | 'complete'> {
+  let total = 0
+  let complete = true
+  for (const row of roots) {
+    const counts = countPending(row)
+    total += counts.total
+    complete &&= counts.complete
+  }
+  return { total, complete }
 }
 
-export function isSubtreeActive(row: Row, active: Record<string, unknown> | null): boolean {
-  if (!active || !row.directory) return false
-  if (row.id in active) return true
-  return (row.children ?? []).some((child) => isSubtreeActive(child, active))
+export type Activity = Record<string, unknown> | null
+
+export function activityMap(value: unknown): Activity {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+export function rowActivity(row: Row, active: Activity, folded: boolean): 'Running' | 'Unknown' | 'Idle' {
+  if (!active) return 'Unknown'
+  if (Object.hasOwn(active, row.id)) return 'Running'
+  if (!folded) return row.directory ? 'Idle' : 'Unknown'
+  if (!row.children) return 'Unknown'
+  let state: 'Unknown' | 'Idle' = row.directory && !row.childrenIncomplete ? 'Idle' : 'Unknown'
+  for (const child of row.children) {
+    const activity = rowActivity(child, active, true)
+    if (activity === 'Running') return activity
+    if (activity === 'Unknown') state = activity
+  }
+  return state
+}
+
+export function isSubtreeActive(row: Row, active: Activity): boolean {
+  return rowActivity(row, active, true) === 'Running'
 }
 
 export function latestUpdated(row: Row): number {
@@ -49,7 +81,7 @@ export function latestUpdated(row: Row): number {
   return latest
 }
 
-export function sortRoots(roots: Row[], active: Record<string, unknown> | null): Row[] {
+export function sortRoots(roots: Row[], active: Activity): Row[] {
   return [...roots].sort((a, b) => {
     if (!!a.directory !== !!b.directory) return a.directory ? -1 : 1
     const ap = countPending(a).total > 0
@@ -65,14 +97,68 @@ export function sortRoots(roots: Row[], active: Record<string, unknown> | null):
   })
 }
 
-export function rowStatus(row: Row, active: Record<string, unknown> | null, folded: boolean): StatusBadge {
-  if (!row.directory) return { text: 'Unknown', variant: 'subtle', help: 'Activity unavailable' }
+const groupNames = ['Needs you', 'Working', 'Ready for review', 'Unknown', 'Done'] as const
+type Group = typeof groupNames[number]
+
+export function currentHandoff(handoff: Handoff | undefined, project: Project | null) {
+  return handoff?.briefRevision === project?.revision ? handoff : undefined
+}
+
+export function group(
+  row: Row,
+  active: Activity,
+  decisions: Decision[],
+  project: Project | null,
+  handoffs: Record<string, Handoff>,
+): Group {
+  const pending = countPending(row)
+  const handoff = currentHandoff(handoffs[row.id], project)
+  const disposition = handoff?.reviewState
+  const done = disposition === 'verified' || disposition === 'closed' || disposition === 'cancelled'
+  const blocker = done ? null : handoff?.blocker
+  if (pending.total > 0 || blocker === 'human' ||
+    decisions.some((decision) => decision.ownerID === row.id && decision.stage === 'inbox')) return 'Needs you'
+
+  const activity = rowActivity(row, active, true)
+  if (activity === 'Running' ||
+    (handoff?.nextAction && (disposition === 'working' || blocker === 'external'))) return 'Working'
+  if (activity === 'Unknown' || !pending.complete || blocker) return 'Unknown'
+  if (disposition === 'review') return 'Ready for review'
+  return done ? 'Done' : 'Unknown'
+}
+
+export function assignmentView(
+  roots: Row[],
+  active: Activity,
+  decisions: Decision[],
+  project: Project | null,
+  handoffs: Record<string, Handoff>,
+  includeOlder: boolean,
+) {
+  let idle = 0
+  let olderCount = 0
+  const assignments = roots.map((row) => {
+    const name = group(row, active, decisions, project, handoffs)
+    const quiet = (name === 'Done' || name === 'Unknown') && countPending(row).complete && active !== null
+    const older = quiet && ++idle > 8
+    if (older) olderCount++
+    return { row, name, visible: includeOlder || !older }
+  })
+  const sections = groupNames.map((name) => {
+    const members = assignments.filter((assignment) => assignment.name === name)
+    return { name, count: members.length, rows: members.filter((member) => member.visible).map((member) => member.row) }
+  })
+  return { sections, olderCount }
+}
+
+export function rowStatus(row: Row, active: Activity, folded: boolean): StatusBadge {
   const pending = countPending(row)
   if (pending.own > 0 || (folded && pending.children > 0)) {
     return { text: 'Waiting', variant: 'warning', icon: 'clock' }
   }
-  if (!active) return { text: 'Unknown', variant: 'subtle', help: 'Activity unavailable' }
-  if (row.id in active) return { text: 'Running', variant: 'accent', icon: 'status-active' }
+  const activity = rowActivity(row, active, folded)
+  if (activity === 'Running') return { text: activity, variant: 'accent', icon: 'status-active' }
+  if (activity === 'Unknown') return { text: activity, variant: 'subtle', help: 'Activity unavailable' }
   switch (row.outcome) {
     case 'succeeded':
       return { text: 'Run succeeded', variant: 'subtle', icon: 'circle-check' }
@@ -85,7 +171,7 @@ export function rowStatus(row: Row, active: Record<string, unknown> | null, fold
   }
 }
 
-export async function loadPermissions(roots: Row[], read: (path: string) => Promise<unknown>) {
+export async function loadPermissions(roots: Row[], read: (path: string, directory: string) => Promise<unknown>) {
   const remote: Row[] = []
   function collect(row: Row) {
     if (row.directory && row.permissions === null) remote.push(row)
@@ -93,7 +179,7 @@ export async function loadPermissions(roots: Row[], read: (path: string) => Prom
   }
   roots.forEach(collect)
   async function count(row: Row) {
-    const requests = await read(`/api/session/${row.id}/permission`).catch(() => null)
+    const requests = await read(`/api/session/${row.id}/permission`, row.directory).catch(() => null)
     if (Array.isArray(requests)) row.permissions = requests.length
   }
   for (let i = 0; i < remote.length; i += 8) await Promise.all(remote.slice(i, i + 8).map(count))

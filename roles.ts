@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { Model, type Plugin } from '@opencode/plugin'
+import type { Row } from './gui/row.ts'
 import { readChoices, registerSetup } from './models.ts'
 import { config, resolveRoles, type ResolveResult } from './wasm.ts'
 
@@ -32,7 +33,27 @@ async function loadState(ctx: Plugin.Context) {
   return { choices, resolved }
 }
 
-export async function registerRoles(ctx: Plugin.Context, notify: () => Promise<void>) {
+async function nativeRequests(sessionID: string, roots: (id: string) => Promise<Row[]>) {
+  const requests: { ownerID: string; sessionID: string; forms: number | null; permissions: number | null }[] = []
+  function visit(ownerID: string, row: Row) {
+    if (row.forms || row.permissions) {
+      requests.push({ ownerID, sessionID: row.id, forms: row.forms, permissions: row.permissions })
+    }
+    for (const child of row.children ?? []) visit(ownerID, child)
+  }
+  try {
+    for (const root of await roots(sessionID)) visit(root.id, root)
+  } catch {
+    return '\n\nNative request snapshot unavailable. Recheck the complete board.'
+  }
+  return requests.length ? `\n\nRecheck these native requests in their owning sessions. ${JSON.stringify(requests)}` : ''
+}
+
+export async function registerRoles(
+  ctx: Plugin.Context,
+  notify: () => Promise<void>,
+  roots: (sessionID: string) => Promise<Row[]>,
+) {
   const [main, owner, report] = await Promise.all([lead, coordinator, checkin].map(promptText))
   const system = main.replace('{{checkin}}', promptPath(checkin))
   let state = await loadState(ctx)
@@ -59,7 +80,8 @@ export async function registerRoles(ctx: Plugin.Context, notify: () => Promise<v
         if (session.agent !== lead) await ctx.session.switchAgent({ sessionID, agent: lead })
         const leadModel = parseModelRef(live.resolved.lead)
         if (leadModel) await ctx.session.switchModel({ sessionID, model: leadModel })
-        await ctx.session.prompt({ ...prompt, sessionID, delivery, text: report })
+        const requests = await nativeRequests(sessionID, roots)
+        await ctx.session.prompt({ ...prompt, sessionID, delivery, text: report + requests })
       },
     })
   })

@@ -15,8 +15,8 @@
     "verify": "npm run typecheck && (cd blood && blood check && blood lint && blood test) && npm run verify:wasm && npm test"
   },
   "dependencies": {
-    "@opencode/plugin": "0.0.0-dev-1608",
-    "@opencode/schema": "0.0.0-dev-1608",
+    "@opencode/plugin": "0.0.0-dev-1628",
+    "@opencode/schema": "0.0.0-dev-1628",
     "opencode-pstack": "git+https://github.com/0xRichardH/opencode-pstack.git#e361e9a67cb5d51c50f39393b584ad6eb5dadfc2"
   },
   "devDependencies": {
@@ -25,6 +25,7 @@
   "files": [
     "server.ts",
     "storage.ts",
+    "projects.ts",
     "decisions.ts",
     "delivery.ts",
     "roles.ts",

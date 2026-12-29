@@ -38,9 +38,12 @@ export default {
     let writeFailed = false
     const failingStorage = {
       ...storage,
-      async set() {
-        writeFailed = true
-        throw new Error('Crew storage fixture write failed')
+      async set(key, value) {
+        if (failWrite === true || (key === 'schemaVersion' && value === failWrite)) {
+          writeFailed = true
+          throw new Error('Crew storage fixture write failed')
+        }
+        await storage.set(key, value)
       },
     }
     try {
@@ -64,8 +67,8 @@ export default {
 export function checkFreshStorage({ read }) {
   const { before, after } = read()
   assert.deepEqual(before, {})
-  assert.equal(after.schemaVersion, 1, 'Fresh Crew storage must write schemaVersion 1')
-  assert.deepEqual(after, { schemaVersion: 1 })
+  assert.equal(after.schemaVersion, 2, 'Fresh Crew storage must write schemaVersion 2')
+  assert.deepEqual(after, { schemaVersion: 2 })
 }
 
 export async function storageChecks({ storage, start, stop, api, call, sessionID, ownerID }) {
@@ -104,32 +107,46 @@ export async function storageChecks({ storage, start, stop, api, call, sessionID
 
   const unversioned = await restart('unversioned storage', { remove: ['schemaVersion'] })
   const { schemaVersion, ...records } = unversioned.original
-  assert.equal(schemaVersion, 1)
+  assert.equal(schemaVersion, 2)
   assert.ok(records.models)
   assert.equal(records[`dispatch/${sessionID}/${ownerID}`], ownerID)
   const decisionKey = `messages/${sessionID}/${ownerID}/${id}`
   assert.equal(records[decisionKey].decision.stage, 'inbox')
-  const current = { ...records, schemaVersion: 1 }
+  const projectKey = `project/${sessionID}`
+  const handoffKey = `handoff/${sessionID}/${ownerID}`
+  assert.ok(records[projectKey])
+  assert.ok(records[handoffKey])
+  const v1 = { ...records, schemaVersion: 1 }
+  const current = { ...records, schemaVersion: 2 }
   assert.deepEqual(unversioned.before, records)
   assert.deepEqual(unversioned.after, current)
 
-  for (const { name, scenario, before, status, writeFailed = false } of [
+  for (const { name, scenario, before, after: expected, status, writeFailed = false } of [
     {
       name: 'explicit version zero',
       scenario: { set: { schemaVersion: 0 } },
       before: { ...records, schemaVersion: 0 },
     },
+    {
+      name: 'interrupted upgrade after version one',
+      scenario: { set: { schemaVersion: 0 }, failWrite: 2 },
+      before: { ...records, schemaVersion: 0 },
+      after: v1,
+      status: 'failed',
+      writeFailed: true,
+    },
+    { name: 'resume from version one', scenario: {}, before: v1 },
     { name: 'repeat startup', scenario: { failWrite: true }, before: current },
     {
       name: 'malformed version marker',
-      scenario: { set: { schemaVersion: '1' } },
-      before: { ...records, schemaVersion: '1' },
+      scenario: { set: { schemaVersion: '2' } },
+      before: { ...records, schemaVersion: '2' },
       status: 'failed',
     },
     {
       name: 'future version marker',
-      scenario: { set: { schemaVersion: 2 } },
-      before: { ...records, schemaVersion: 2 },
+      scenario: { set: { schemaVersion: 3 } },
+      before: { ...records, schemaVersion: 3 },
       status: 'failed',
     },
     {
@@ -146,11 +163,38 @@ export async function storageChecks({ storage, start, stop, api, call, sessionID
       writeFailed: true,
     },
     { name: 'recovery after failed write', scenario: {}, before: records },
+    {
+      name: 'malformed project record',
+      scenario: { set: { schemaVersion: 1, [projectKey]: { ...records[projectKey], directory: null } } },
+      before: { ...v1, [projectKey]: { ...records[projectKey], directory: null } },
+      status: 'failed',
+    },
+    {
+      name: 'malformed handoff record',
+      scenario: { set: { [projectKey]: records[projectKey], [handoffKey]: { ...records[handoffKey], steeringID: '' } } },
+      before: { ...v1, [handoffKey]: { ...records[handoffKey], steeringID: '' } },
+      status: 'failed',
+    },
+    {
+      name: 'recovery after a project record is repaired',
+      scenario: { set: { [handoffKey]: records[handoffKey] } },
+      before: v1,
+    },
   ]) {
     const result = await restart(name, scenario, status)
     assert.deepEqual(result.before, before, name)
-    assert.deepEqual(result.after, status === 'failed' ? before : current, name)
+    assert.deepEqual(result.after, expected ?? (status === 'failed' ? before : current), name)
     assert.equal(result.writeFailed, writeFailed, name)
   }
-  console.log('Verified Crew storage migration, blocked setup on invalid storage, and recovery')
+
+  const interruptedDispatch = await restart('legacy dispatch without project metadata', {
+    set: { schemaVersion: 1 }, remove: [projectKey, handoffKey],
+  })
+  const ready = await api('rpc/crew/board', { input: { sessionID } })
+  assert.equal(interruptedDispatch.after[`dispatch/${sessionID}/${ownerID}`], ownerID)
+  assert.equal(interruptedDispatch.after[projectKey], undefined, 'Migration must not reconstruct project metadata')
+  assert.equal(ready.project.title, records[projectKey].title)
+  assert.equal(ready.project.revision, 0)
+  assert.equal(ready.handoffs[ownerID], undefined)
+  console.log('Verified Crew storage v2 upgrades, interrupted adoption, invalid records, and recovery from authoritative dispatch')
 }

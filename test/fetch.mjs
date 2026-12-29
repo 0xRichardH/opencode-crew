@@ -8,7 +8,7 @@ export async function fetchChecks() {
     fetched.add(sessionID)
     return []
   }
-  const info = (id, updated) => ({ id, location: { directory: '/test' }, time: { updated } })
+  const info = (id, updated) => ({ id, agent: id === 'ses_lead' ? 'crew-lead' : 'crew-coordinator', location: { directory: '/test' }, time: { updated } })
   const event = Promise.withResolvers()
   const received = Promise.withResolvers()
   const started = Promise.withResolvers()
@@ -16,9 +16,11 @@ export async function fetchChecks() {
   let pause = false
   let board
   const noop = () => {}
+  const records = new Map([['schemaVersion', 2]])
   const ctx = {
     storage: {
-      get: (key) => key === 'schemaVersion' ? 1 : undefined,
+      get: (key) => records.get(key),
+      set: (key, value) => records.set(key, value),
       scan: ({ prefix }) => ({ entries: prefix.startsWith('dispatch/') ? owners.map((value) => ({ key: prefix + value, value })) : [] }),
     },
     session: {

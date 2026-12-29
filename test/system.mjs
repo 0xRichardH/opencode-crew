@@ -1,9 +1,11 @@
 import { loadPermissions } from '../gui/row.ts'
 import { olderChecks } from './older.mjs'
-import { pendingChecks } from './pending.mjs'
+import { nestedPendingChecks, pendingChecks, pendingReadFixture } from './pending.mjs'
 import { fetchChecks } from './fetch.mjs'
 import { panelChecks } from './panel.mjs'
+import { sidebarChecks } from './sidebar.mjs'
 import { decisionChecks } from './decisions.mjs'
+import { emptyProjectChecks, projectChecks, projectLifecycleChecks } from './projects.mjs'
 import { checkFreshStorage, storageChecks, storageFixture } from './storage.mjs'
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
@@ -24,7 +26,9 @@ const stubLog = join(root, 'opencode-stub.log')
 const stubFail = join(root, 'opencode-stub-fail')
 const opencode = execFileSync('which', ['opencode'], { encoding: 'utf8' }).trim()
 const pending = new Map()
+let modelRequestCount = 0
 const model = createServer(async (req, res) => {
+  modelRequestCount++
   let body = ''
   for await (const part of req) body += part
   const input = JSON.parse(body)
@@ -175,12 +179,16 @@ const dispatch = async (id, marker, directory, title, agent = 'crew-coordinator'
   return target
 }
 const board = async (sessionID) =>
-  loadPermissions((await api('rpc/crew/board', { input: { sessionID } })).roots, (path) => api(path.slice(5)))
+  loadPermissions((await api('rpc/crew/board', { input: { sessionID } })).roots, (path, directory) =>
+    api(path.slice(5), undefined, directory),
+  )
 const timeout = setTimeout(() => server?.kill('SIGKILL'), 90000)
 try {
   panelChecks()
+  await sidebarChecks()
   await fetchChecks()
   const storage = storageFixture(root)
+  const faults = pendingReadFixture({ root, plugin: storage.plugin })
   mkdirSync(bin, { recursive: true })
   writeFileSync(
     join(bin, 'opencode'),
@@ -216,8 +224,10 @@ try {
     }),
   )
   await start()
-  checkFreshStorage(storage)
   const emptyLead = await create('Empty Crew board')
+  const modelRequests = () => modelRequestCount
+  await emptyProjectChecks({ api, home, emptyLead, modelRequests })
+  checkFreshStorage(storage)
   assert.deepEqual((await api('rpc/crew/board', { input: { sessionID: emptyLead } })).decisions, [])
   const agents = await api('agent')
   const role = (id) => agents.find((agent) => agent.id === id)
@@ -550,17 +560,12 @@ try {
   }
   await verifyPairs()
   console.log('Verified independent command bodies, owner pairs and cross-pair decoys')
-  const title = 'Review the release notes'
-  const a = await create('Studio planning')
-  const b = await create('Other planning')
-  const decoy = await create(title, 'crew-coordinator')
-  const first = await dispatch(a, 'notes', other, title)
+  const fixtureProjects = await projectChecks({ api, call, create, dispatch, wait, home, other, modelRequests })
+  const { a, b, first, second, decoy, stray } = fixtureProjects
   assert.equal((await api('session/' + first)).parentID, undefined)
-  const stray = await dispatch(decoy, 'stray', home, title)
   await call(a, 'mention', 'execute', {
     code: `return await tools.opencode.session.prompt({sessionID:${JSON.stringify(stray)}, text:'Please follow up.', queue:true})`,
   })
-  const second = await dispatch(b, 'private', home, title)
   await call(first, 'worker', 'subagent', {
     description: 'Verify citations',
     agent: 'general',
@@ -600,7 +605,8 @@ try {
   console.log('Verified nested dispatch, separate mains, projects, decoy and native child')
   await pendingChecks({ api, pending, board, a, first, wait })
   console.log('Verified cross-project question and permission lifecycle')
-  const retryDecision = await decisionChecks({ api, call, wait, a, b, first, second, decoy })
+  const captureProjects = await projectLifecycleChecks({ api, call, wait, home, other, modelRequests, ...fixtureProjects })
+  const retryDecision = await decisionChecks({ api, call, wait, a: leadID, b, first: ownerID, second, decoy })
   await api(`session/${a}/compact`, {})
   await wait(a)
   assert.ok(
@@ -608,26 +614,31 @@ try {
   )
   await verify()
   console.log('Verified compaction')
+  const verifyProjectRestart = await captureProjects(child.id)
   await stop()
-  currentConfig.plugins = [storage.plugin, pstackFixture]
+  currentConfig.plugins = [faults.plugin, pstackFixture]
   writeFileSync(config + '/opencode.json', JSON.stringify(currentConfig))
   storage.configure({ remove: ['schemaVersion'] })
   await start()
   const adopted = storage.read()
   assert.deepEqual(adopted.after, adopted.original)
-  assert.deepEqual(adopted.after, { ...adopted.before, schemaVersion: 1 })
+  assert.deepEqual(adopted.after, { ...adopted.before, schemaVersion: 2 })
   storage.configure({})
+  await eventually(async () => (await api('plugin', undefined, other)).some((plugin) =>
+    plugin.id === 'crew' && plugin.state.status === 'active',
+  ))
+  await verifyProjectRestart(adopted)
   await verify()
   await verifyPairs()
   await retryDecision()
   console.log('Verified restart')
-  const nested = await api('session', { parentID: child.id, title: 'Nested worker' })
+  const nested = await nestedPendingChecks({ api, pending, call, a, first, child, other, wait, faults })
   for (let i = 0; i < 51; i++) await api('session', { parentID: first, title: 'Another worker' })
   const [assignment] = await board(a)
   assert.equal(assignment.children.length, 52)
   const worker = assignment.children.find((row) => row.id === child.id)
   assert.equal(worker.children[0].id, nested.id)
-  assert.equal(worker.children[0].outcome, null)
+  assert.equal(worker.children[0].outcome, 'succeeded')
   console.log('Verified nested and paginated workers')
 
   const orderedLead = await create('Ordering and unavailable check')
@@ -654,6 +665,7 @@ try {
   await stop()
   const withoutGoogle = JSON.parse(readFileSync(config + '/opencode.json', 'utf8'))
   delete withoutGoogle.providers.google
+  withoutGoogle.plugins = [storage.plugin, pstackFixture]
   writeFileSync(config + '/opencode.json', JSON.stringify(withoutGoogle))
   await start()
   const fallbackRoles = await settings()

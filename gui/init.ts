@@ -2,19 +2,27 @@ import plugin from '@opencode/plugin'
 import ui from '@opencode/ui'
 import { decisionCard } from './decision-cards'
 import { canRetry, matchesDecision, type Decision, type DecisionInteraction, type DecisionSelection } from './decision'
+import {
+  createBriefDraft, crewHeader, projectBrief, projectVersion, readBrief, type BriefDraft, type ProjectChange,
+} from './header'
+import type { Handoff, Project } from './project'
 import { rows } from './rows'
-import { loadPermissions, sortRoots, totalPending, type Row } from './row'
+import { activityMap, assignmentView, loadPermissions, sortRoots, totalPending, type Activity, type Row } from './row'
 import { LEAD_AGENTS, openCrewPanel } from './panel'
+import { registerSidebar } from './sidebar'
 
-type Activity = Record<string, unknown>
-type BoardInput = { sessionID: string; includeOlder?: boolean }
-type Board = { roots: Row[]; decisions: Decision[]; olderCount?: number }
-type Snapshot = { roots: Row[]; active: Activity | null; olderCount: number; includeOlder: boolean; inbox: Decision[]; delivery: Decision[] }
-type Route = Pick<Session, 'id' | 'serverId'>
+type BoardInput = { sessionID: string; includeOlder: true }
+type Board = { roots: Row[]; decisions: Decision[]; project: Project | null; handoffs: Record<string, Handoff> }
+type Snapshot = Board & { active: Activity; inbox: Decision[]; delivery: Decision[] }
+type ProjectInput = ProjectChange & ReturnType<typeof projectVersion> & { sessionID: string }
+type ProjectResult = { ok: boolean; project: Project | null; error?: string }
+type Route = Pick<Session, 'id' | 'serverId' | 'directory'>
 
 function sameRoute(route: Route | null, session: Route | null) {
-  return route?.id === session?.id && route?.serverId === session?.serverId
+  return route?.id === session?.id && route?.serverId === session?.serverId && route?.directory === session?.directory
 }
+
+const sessionKey = (route: Route) => JSON.stringify([route.serverId, route.id])
 
 export default plugin.defineWindow((ctx) => {
   const layout = ctx.GetService('Layout')
@@ -35,6 +43,9 @@ export default plugin.defineWindow((ctx) => {
   let interaction: DecisionInteraction | undefined
   let actionError: string | undefined
   let deliveryOpen: boolean | undefined
+  let draft: BriefDraft | undefined
+  let saving = false
+  let projectError: string | undefined
 
   function isCurrent(route: Route) {
     return current === route && sameRoute(route, sessions.Routed())
@@ -51,10 +62,13 @@ export default plugin.defineWindow((ctx) => {
     interaction = undefined
     actionError = undefined
     deliveryOpen = undefined
+    draft = undefined
+    saving = false
+    projectError = undefined
   }
 
   function collapsedFor(route: Route) {
-    const key = JSON.stringify([route.serverId, route.id])
+    const key = sessionKey(route)
     let set = collapsedBySession.get(key)
     if (!set) {
       set = new Set<string>()
@@ -71,11 +85,12 @@ export default plugin.defineWindow((ctx) => {
     changed.Fire()
   }
 
-  function toggleOlder(sessionId: string) {
-    if (sessionId !== current?.id || inFlight) return
-    if (expandedBySession.has(sessionId)) expandedBySession.delete(sessionId)
-    else expandedBySession.add(sessionId)
-    return refresh()
+  function toggleOlder(route: Route) {
+    if (!isCurrent(route)) return
+    const key = sessionKey(route)
+    if (expandedBySession.has(key)) expandedBySession.delete(key)
+    else expandedBySession.add(key)
+    changed.Fire()
   }
 
   async function refresh() {
@@ -88,8 +103,7 @@ export default plugin.defineWindow((ctx) => {
     }
     const run = {}
     inFlight = run
-    const includeOlder = expandedBySession.has(route.id)
-    const input: BoardInput = includeOlder ? { sessionID: route.id, includeOlder } : { sessionID: route.id }
+    const input: BoardInput = { sessionID: route.id, includeOlder: true }
     pendingRefresh = false
     changed.Fire()
     const options = { directory: session.directory, server: session.serverId, timeout: 10 }
@@ -100,25 +114,22 @@ export default plugin.defineWindow((ctx) => {
       if (!board.ok || !Array.isArray(output?.roots) || !Array.isArray(output?.decisions)) {
         throw new Error(`Crew board unavailable (${board.status})`)
       }
-      const loaded = await loadPermissions(output.roots, async (path) => {
-        const result = await server.RequestAsync<{ data: unknown[] }>('GET', path, undefined, options)
-        return result.ok ? result.json?.data : null
-      })
+      const [loaded, activity] = await Promise.all([
+        loadPermissions(output.roots, async (path, directory) => {
+          const result = await server.RequestAsync<{ data: unknown[] }>('GET', path, undefined, { ...options, directory })
+          return result.ok ? result.json?.data : null
+        }),
+        server.RequestAsync<{ data: Record<string, unknown> }>('GET', '/api/session/active', undefined, options)
+          .catch(() => null),
+      ])
       if (inFlight !== run || !isCurrent(route)) return
-      const activity = await server.RequestAsync<{ data: Activity }>(
-        'GET',
-        '/api/session/active',
-        undefined,
-        options,
-      )
-      if (inFlight !== run || !isCurrent(route)) return
-      const active = activity.ok ? (activity.json?.data ?? null) : null
+      const active = activityMap(activity?.ok ? activity.json?.data : null)
       const decisions = output.decisions.filter((decision) => decision.sessionID === route.id)
       snapshot = {
+        ...output,
         roots: sortRoots(loaded, active),
         active,
-        olderCount: output.olderCount ?? 0,
-        includeOlder,
+        decisions,
         inbox: decisions.filter((decision) => decision.stage === 'inbox'),
         delivery: decisions.filter((decision) => decision.stage !== 'inbox'),
       }
@@ -155,6 +166,7 @@ export default plugin.defineWindow((ctx) => {
 
   function schedule() {
     if (!current) return
+    if (!isCurrent(current)) return syncRouted()
     if (inFlight) {
       pendingRefresh = true
       return
@@ -165,12 +177,67 @@ export default plugin.defineWindow((ctx) => {
   function select(id: string) {
     const session = sessions.Routed()
     if (id && session?.id !== id) return
-    const route = id && session ? { id: session.id, serverId: session.serverId } : null
+    const route = id && session ? { id: session.id, serverId: session.serverId, directory: session.directory } : null
     if (!sameRoute(current, route)) {
       reset(route)
       changed.Fire()
     }
     if (current) queueRefresh(current, false)
+  }
+
+  function editBrief(route: Route) {
+    if (!isCurrent(route) || !snapshot || saving || draft) return
+    draft = createBriefDraft(snapshot.project, (text) => ctx.CreateEditor(text))
+    projectError = undefined
+    changed.Fire()
+  }
+
+  function cancelBrief(route: Route) {
+    if (!isCurrent(route) || saving) return
+    draft = undefined
+    projectError = undefined
+    changed.Fire()
+  }
+
+  async function updateProject(route: Route, version: ReturnType<typeof projectVersion>, change: ProjectChange) {
+    if (!isCurrent(route) || !snapshot || saving) return
+    saving = true
+    projectError = undefined
+    changed.Fire()
+    try {
+      const { revision, updatedAt } = version
+      const input = { sessionID: route.id, revision, updatedAt, ...change }
+      const result = await server.RpcAsync<{ output: ProjectResult }, ProjectInput>('crew', 'project', input,
+        { directory: route.directory, server: route.serverId, timeout: 10 })
+      if (!isCurrent(route)) return
+      const output = result.json?.output
+      if (result.ok && output && snapshot && (output.ok || output.project)) {
+        snapshot = { ...snapshot, project: output.project }
+      }
+      if (result.ok && output?.ok) draft = undefined
+      else projectError = output?.error || 'Crew could not save the project.'
+    } catch {
+      if (isCurrent(route)) projectError = 'Crew could not confirm the save. Check the refreshed brief.'
+    } finally {
+      if (isCurrent(route)) {
+        inFlight = undefined
+        await refresh()
+        if (isCurrent(route)) {
+          saving = false
+          changed.Fire()
+        }
+      }
+    }
+  }
+
+  function saveBrief(route: Route) {
+    if (!isCurrent(route) || !draft || !snapshot || saving) return
+    const version = projectVersion(snapshot.project)
+    if (version.revision !== draft.revision || version.updatedAt !== draft.updatedAt) return
+    const brief = readBrief(draft)
+    if (brief) return updateProject(route, version, brief)
+    projectError = 'Give each pin a label and a path or URL.'
+    changed.Fire()
   }
 
   function choose(route: Route, selection: DecisionSelection) {
@@ -247,7 +314,7 @@ export default plugin.defineWindow((ctx) => {
     'session.moved',
     'permission.',
     'form.',
-    'rpc.crew.decision',
+    'rpc.crew.',
   ]) {
     server.OnEvent(prefix).Connect(schedule)
   }
@@ -278,7 +345,9 @@ export default plugin.defineWindow((ctx) => {
     tabTitle: (sessionId) => {
       changed.Version()
       if (!current || sessionId !== current.id || !isCurrent(current) || !snapshot) return 'Crew'
-      const count = totalPending(snapshot.roots) + snapshot.inbox.length
+      const pending = totalPending(snapshot.roots)
+      const count = pending.total + snapshot.inbox.length
+      if (!pending.complete) return count ? `Crew (${count}+)` : 'Crew (?)'
       return count > 0 ? `Crew (${count})` : 'Crew'
     },
     icon: 'branch-out',
@@ -289,35 +358,46 @@ export default plugin.defineWindow((ctx) => {
       if (props.sessionId === current?.id) select('')
     },
     render: (_view, props) => {
+      changed.Version()
       const session = sessions.Routed()
       if (!session || session.id !== props.sessionId)
         return ui.text('Open a thread to see its assignments.', { pad: 16 })
       const route = sameRoute(current, session) ? current : null
       const data = route ? snapshot : undefined
-      const olderCount = data?.olderCount ?? 0
-      const count = data ? data.roots.length + olderCount : undefined
-      const includeOlder = data?.includeOlder ?? expandedBySession.has(session.id)
+      const includeOlder = route ? expandedBySession.has(sessionKey(route)) : false
+      const assignments = data && assignmentView(data.roots, data.active, data.decisions, data.project, data.handoffs, includeOlder)
+      const olderCount = assignments?.olderCount ?? 0
       const olderLabel = includeOlder ? 'Hide older' : olderCount > 0 ? `Show ${olderCount} older` : undefined
-      const pending = totalPending(data?.roots ?? [])
-const refreshing = !!route && inFlight !== undefined
+      const pending = data && totalPending(data.roots)
+      const refreshing = !!route && inFlight !== undefined
       const boardFailed = route && failed
+      const isLead = !!session.agent && LEAD_AGENTS.has(session.agent)
       const message = boardFailed
         ? 'Crew could not reach the board. Check the plugin and retry.'
         : !data
           ? 'Reading assignments…'
-          : session.agent && LEAD_AGENTS.has(session.agent)
-            ? 'No dispatches recorded yet. Crew tracks new assignments from this thread after installation. Reusing an older session does not add it.'
+          : isLead
+            ? 'No dispatches recorded yet.'
             : 'Open the lead thread that dispatched the work.'
-      const work = route && data?.roots.length ? rows(
-        data.roots,
-        data.active,
-        collapsedFor(route),
-        (id) => toggle(route, id),
-        (sessionId) => {
-          if (isCurrent(route)) tabs.Open({ sessionId, server: route.serverId })
-        },
-        props.width,
-      ) : [ui.text(message, { pad: 12, color: boardFailed ? 'status-danger' : 'text-weak', wrap: true })]
+      const section = (name: string, count: number) => ui.row({ px: 8, py: 4, gap: 6, align: 'center' }, [
+        ui.text(name, { weight: 'semibold', size: 13, color: 'text-strong' }),
+        ui.badge({ text: String(count), variant: name === 'Needs you' ? 'warning' : 'subtle' }),
+      ])
+      const work = route && data?.roots.length && assignments
+        ? assignments.sections.filter((item) => item.count > 0).map((item) => ui.col({ key: item.name, gap: 2 }, [
+          section(item.name, item.count),
+          ...rows(item.rows, {
+            active: data.active,
+            collapsed: collapsedFor(route),
+            toggle: (id) => toggle(route, id),
+            open: (sessionId) => {
+              if (isCurrent(route)) tabs.Open({ sessionId, server: route.serverId })
+            },
+            width: props.width,
+            project: data.project,
+            handoffs: data.handoffs,
+          }),
+        ])) : [ui.text(message, { pad: 12, color: boardFailed ? 'status-danger' : 'text-weak', wrap: true })]
       const ownerTitles = new Map(data?.roots.filter((row) => row.directory).map((row) => [row.id, row.title]))
       const cards = (decisions: Decision[], target: Route) => {
         const controls = {
@@ -335,32 +415,19 @@ const refreshing = !!route && inFlight !== undefined
       }
       const undelivered = data?.delivery.filter(canRetry).length ?? 0
       return ui.col({ w: 'full', h: 'full' }, [
-        ui.row({ px: 14, py: 12, gap: 8, align: 'center' }, [
-          ui.col({ grow: 1, shrink: true, gap: 3 }, [
-            ui.text(session.title, { truncate: true, weight: 'semibold', size: 15, color: 'text-strong' }),
-            ui.text(count === undefined ? 'Assignments' : `${count} assignment${count === 1 ? '' : 's'}`, {
-              size: 12,
-              color: 'text-weak',
-            }),
-          ]),
-          pending > 0 &&
-            ui.badge({
-              text: `${pending} pending`,
-              variant: 'warning',
-              help: 'Native forms and permissions across all workers',
-            }),
-          ui.iconButton({
-            icon: 'refresh',
-            label: refreshing ? 'Refreshing Crew' : 'Refresh Crew',
-            help: refreshing ? 'Refreshing…' : 'Refresh Crew',
-            variant: 'ghost',
-            disabled: Boolean(refreshing),
-            opacity: refreshing ? 0.5 : 1,
-            onPress: refresh,
-          }),
-        ]),
+        crewHeader(data?.project?.title || session.title, data?.roots.length, pending, refreshing, refresh),
         ui.box({ h: 1, fill: 'border-weak' }),
         ui.col({ grow: 1, scrollY: true, px: 6, py: 6 }, [
+          route && data && (isLead || data.project) && projectBrief(data.project, {
+            draft, saving, error: projectError,
+            edit: () => editBrief(route), cancel: () => cancelBrief(route), save: () => saveBrief(route),
+            redraw: () => changed.Fire(),
+            archive: () => {
+              if (!draft && data.project) {
+                return updateProject(route, projectVersion(data.project), { archived: !data.project.archived })
+              }
+            },
+          }),
           route && actionError && ui.text(actionError, { px: 8, py: 6, color: 'status-danger', wrap: true }),
           route && data && ui.col({ w: 'full', gap: 4 }, [
             ui.row({ px: 8, py: 4, gap: 6, align: 'center' }, [
@@ -382,19 +449,17 @@ const refreshing = !!route && inFlight !== undefined
               },
             }, cards(data.delivery, route)),
             ui.box({ h: 1, fill: 'border-weak', my: 3 }),
-            ui.text('Work', { px: 8, py: 4, weight: 'semibold', size: 13, color: 'text-strong' }),
           ]),
           ...work,
         ]),
         ui.box({ h: 1, fill: 'border-weak' }),
-        olderLabel &&
+        route && olderLabel &&
           ui.row({ px: 8, pt: 4 }, [
             ui.button({
               text: olderLabel,
               variant: 'ghost',
               size: 'small',
-              disabled: refreshing,
-              onPress: () => toggleOlder(session.id),
+              onPress: () => toggleOlder(route),
             }),
           ]),
         ui.text('Open a session to review its forms and permissions.', {
@@ -407,5 +472,6 @@ const refreshing = !!route && inFlight !== undefined
       ])
     },
   })
+  registerSidebar(ctx)
   task.defer(syncRouted)
 })
