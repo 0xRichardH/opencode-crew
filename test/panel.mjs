@@ -155,7 +155,7 @@ export function panelChecks() {
   assert.deepEqual(recent.sections.map(({ name, count }) => [name, count]), [
     ['Needs you', 1], ['Ready for review', 1], ['Unknown', 10],
   ])
-  assert.equal(recent.sections.at(-1).collapsed, true)
+  assert.deepEqual(recent.sections.map(({ collapsed }) => collapsed), [false, false, true])
   const partial = { ...partialTree, id: 'ses_partial' }
   const mixed = assignmentView([oldReview, folded, partial], { [folded.id]: {} }, project, { [oldReview.id]: review }, false)
   assert.deepEqual(mixed.sections.map(({ name, collapsed }) => [name, collapsed]), [
@@ -168,7 +168,9 @@ export function panelChecks() {
 
   const completed = { [oldReview.id]: { ...report, reviewState: 'closed', updatedAt: 1000 } }
   const afterClose = assignmentView(sortRoots(roots, {}, completed), {}, project, completed, false)
-  assert.deepEqual(afterClose.sections.find(({ name }) => name === 'Done').rows, [oldReview])
+  const done = afterClose.sections.find(({ name }) => name === 'Done')
+  assert.equal(done.collapsed, true)
+  assert.deepEqual(done.rows, [oldReview])
 
   const pendingPerm = makeRow({ id: 'ses_perm', permissions: 1, updated: 1 })
   const activeRow = makeRow({ id: 'ses_active', updated: 5 })

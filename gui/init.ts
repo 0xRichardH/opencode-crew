@@ -33,7 +33,7 @@ export default plugin.defineWindow((ctx) => {
   const store = ctx.GetService('Store')
   const changed = ctx.CreateSignal<[]>()
   const sectionFolds = new Map<string, boolean>()
-  const collapsedBySession = new Map<string, Set<string>>()
+  const expandedWorkersBySession = new Map<string, Set<string>>()
   const expandedBySession = new Set<string>()
   const seenReviews = store.SessionValue<Record<string, number>>('seen-reviews', {})
   const expandedReports = new Map<string, number>()
@@ -70,21 +70,21 @@ export default plugin.defineWindow((ctx) => {
     projectError = undefined
   }
 
-  function collapsedFor(route: Route) {
+  function expandedWorkersFor(route: Route) {
     const key = sessionKey(route)
-    let set = collapsedBySession.get(key)
+    let set = expandedWorkersBySession.get(key)
     if (!set) {
       set = new Set<string>()
-      collapsedBySession.set(key, set)
+      expandedWorkersBySession.set(key, set)
     }
     return set
   }
 
   function toggle(route: Route, id: string) {
     if (!isCurrent(route)) return
-    const collapsed = collapsedFor(route)
-    if (collapsed.has(id)) collapsed.delete(id)
-    else collapsed.add(id)
+    const expanded = expandedWorkersFor(route)
+    if (expanded.has(id)) expanded.delete(id)
+    else expanded.add(id)
     changed.Fire()
   }
 
@@ -125,8 +125,7 @@ export default plugin.defineWindow((ctx) => {
       const output = result.json?.output
       if (result.ok && output?.ok) {
         expandedReports.delete(ownerID)
-        const destination = action === 'close' ? 'Done' : 'Ready for review'
-        sectionFolds.set(`${sessionKey(route)}:${destination}`, false)
+        if (action === 'reopen') sectionFolds.set(`${sessionKey(route)}:Ready for review`, false)
       } else reviewError = output?.error || 'Could not update this review. Refresh and try again.'
     } catch {
       if (isCurrent(route)) reviewError = 'Could not confirm the change. Check the refreshed review.'
@@ -391,7 +390,7 @@ export default plugin.defineWindow((ctx) => {
               toggleReport: (id, handoff, unread) => toggleReport(route, id, handoff, unread),
               review: (id, handoff, action) => review(route, id, handoff, action),
               openUrl: (url) => system.OpenExternal(url),
-              section: name, active: data.active, collapsed: collapsedFor(route), now,
+              section: name, active: data.active, expandedWorkers: expandedWorkersFor(route), now,
               toggle: (id) => toggle(route, id),
               open: (sessionId) => {
                 if (isCurrent(route)) tabs.Open({ sessionId, server: route.serverId })

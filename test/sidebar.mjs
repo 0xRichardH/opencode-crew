@@ -107,6 +107,23 @@ export async function sidebarChecks() {
       if (!node) return []
       return [node, ...(Array.isArray(node.children) ? node.children.flatMap(nodes) : [])]
     }
+    const { rows } = await import('../gui/rows.ts')
+    const worker = { id: 'worker', title: 'Worker', directory: '/b', forms: 0, permissions: 0, children: [] }
+    const owner = { ...worker, id: 'owner', title: 'Owner', children: [worker] }
+    const expandedWorkers = new Set()
+    const renderRows = () => rows([owner], {
+      section: 'Done', width: 380, active: {}, seen: {}, expanded: new Map(), handoffs: {}, expandedWorkers,
+      toggle: (id) => expandedWorkers.has(id) ? expandedWorkers.delete(id) : expandedWorkers.add(id),
+    })
+    const disclosure = () => nodes(renderRows()[0]).find((node) => node.kind === 'iconButton')
+    assert.deepEqual(renderRows().map((row) => row.props.key), ['owner'])
+    assert.equal(disclosure().props.label, 'Show workers for Owner')
+    disclosure().props.onPress()
+    assert.deepEqual(renderRows().map((row) => row.props.key), ['owner', 'worker'])
+    assert.equal(disclosure().props.label, 'Hide workers for Owner')
+    disclosure().props.onPress()
+    assert.deepEqual(renderRows().map((row) => row.props.key), ['owner'])
+
     const content = (value, tree = current()) => nodes(tree).find((node) => node.content === value)
     const control = (label, tree = current()) => nodes(tree).find((node) => node.props?.text === label)
     const archive = () => nodes(current()).find((node) => node.props?.title === 'Archive')

@@ -67,7 +67,7 @@ type RowControls = {
   section: Group
   now: number
   active: Activity
-  collapsed: Set<string>
+  expandedWorkers: Set<string>
   toggle: (id: string) => void
   open: (id: string) => void
   width: number
@@ -76,11 +76,11 @@ type RowControls = {
 }
 
 export function rows(roots: Row[], controls: RowControls): UiNode[] {
-  const { section, now, active, collapsed, toggle, open, width, project, handoffs } = controls
+  const { section, now, active, expandedWorkers, toggle, open, width, project, handoffs } = controls
   const out: UiNode[] = []
   function visit(row: Row, depth: number) {
     const count = row.children?.length
-    const folded = collapsed.has(row.id)
+    const folded = !expandedWorkers.has(row.id)
     const counts = countPending(row)
     const status = rowStatus(row, active, folded)
     const activity = status.text === 'Waiting' ? rowActivity(row, active, folded) : 'Idle'

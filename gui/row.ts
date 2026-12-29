@@ -167,7 +167,8 @@ export function assignmentView(
     const members = assignments.filter((assignment) => assignment.name === name)
     if (!members.length) return []
     const rows = members.filter((member) => member.visible).map((member) => member.row)
-    const collapsed = name === 'Unknown' && active !== null && rows.every((row) => countPending(row).complete)
+    const collapsed = name === 'Done' ||
+      (name === 'Unknown' && active !== null && rows.every((row) => countPending(row).complete))
     return [{ name, count: members.length, rows, collapsed }]
   })
   return { sections, olderCount }
