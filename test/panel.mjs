@@ -60,6 +60,25 @@ export function panelChecks() {
   assert.ok(Buffer.byteLength(JSON.stringify(root)) > 64 * 1024)
   for (let i = 0; i < 10; i++) assert.deepEqual(board([raw]).roots, [root])
 
+  const inactive = Array.from({ length: 10 }, (_, i) => ({
+    ...rawRow(makeRow({ id: `ses_old_${i}`, updated: i })),
+    permissions: 0,
+  }))
+  const expectedRecent = inactive.slice(2).reverse().map((row) => row.id)
+  inactive[0].children = [rawRow(makeRow({ id: 'ses_recent_child', updated: 1000 }))]
+  const capped = board(inactive, false)
+  assert.deepEqual(capped.roots.map((row) => row.id), expectedRecent)
+  assert.equal(capped.olderCount, 2)
+  const expanded = board(inactive, true)
+  assert.equal(expanded.roots.length, 10)
+  assert.equal(expanded.olderCount, 0)
+  for (const state of [{ active: true }, { forms: 1 }, { permissions: 1 }]) {
+    const worker = { ...rawRow(makeRow({ id: 'ses_worker', updated: 0 })), ...state }
+    const visible = board([{ ...inactive[0], children: [worker] }, ...inactive.slice(1)])
+    assert.deepEqual(visible.roots.map((row) => row.id), ['ses_old_0', ...expectedRecent])
+    assert.equal(visible.olderCount, 1)
+  }
+
   const blockedChild = makeRow({ id: 'ses_worker', forms: 1, permissions: 1, updated: 50 })
   const parent = makeRow({
     id: 'ses_parent',

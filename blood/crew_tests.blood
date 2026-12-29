@@ -351,6 +351,7 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         agent: .Some("general")
         outcome: .Some("succeeded")
         forms: .Some(1)
+        permissions: .None
         active: false
         updated: 50
         children: .Some([])
@@ -363,6 +364,7 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         agent: .None
         outcome: .None
         forms: .Some(0)
+        permissions: .None
         active: false
         updated: 10
         children: .Some([blocked_child])
@@ -375,6 +377,7 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         agent: .Some("crew-coordinator")
         outcome: .None
         forms: .Some(0)
+        permissions: .None
         active: true
         updated: 20
         children: .Some([])
@@ -387,6 +390,7 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         agent: .Some("crew-coordinator")
         outcome: .Some("succeeded")
         forms: .Some(0)
+        permissions: .None
         active: false
         updated: 300
         children: .Some([])
@@ -399,6 +403,7 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         agent: .Some("crew-coordinator")
         outcome: .Some("succeeded")
         forms: .Some(0)
+        permissions: .None
         active: false
         updated: 100
         children: .Some([])
@@ -411,11 +416,12 @@ test "board normalizes rows and sorts pending, active, updated desc, then id" {
         agent: .Some("ignored")
         outcome: .Some("failed")
         forms: .Some(3)
+        permissions: .None
         active: true
         updated: 999
         children: .Some([])
     }
-    let output = board(BoardInput { roots: [missing, older_idle, newer_idle, active_root, pending_via_child] })
+    let output = board(BoardInput { includeOlder: false, roots: [missing, older_idle, newer_idle, active_root, pending_via_child] })
     assert output.ok
     assert output.roots.len() == 5
     assert output.roots[0].id == "ses_pending"

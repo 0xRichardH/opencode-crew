@@ -38,7 +38,9 @@ The server observes successful nested Code Mode calls to `opencode.session.creat
 
 The board reads the current thread's links, follows native `parentID` relationships, and checks pending forms and permissions. It never searches past conversations to guess ownership. Earlier assignments, missed hooks, and sessions created by other paths stay off the board. Reusing an existing owner keeps its original link. The link survives compaction and server restarts on the same installation. The dashboard cannot reconstruct it if storage is lost.
 
-The board RPC leaves permission counts unknown. Rune reads them from each linked session’s permission endpoint because a folder can contain multiple workspaces. Missing responses stay unknown. Pending requests reflect the live server and can disappear after a restart. Their absence grants no approval.
+The panel always shows assignments with a running session, pending form or permission request anywhere in the worker tree. It also shows the eight most recently updated inactive assignment roots. Use **Show N older** and **Hide older** to change the view for one lead. `/crew-checkin` still checks every assignment.
+
+`crew/board` returns `olderCount`. Pass `includeOlder: true` to get every root and `olderCount: 0`. The first read checks the worker trees. Later reads skip hidden idle trees until a session or request event changes them. Crew checks permissions through plugin instances in the worker’s directory. Rune checks visible sessions with unknown counts through their permission endpoints. Pending requests can disappear after a restart. Their absence grants no approval.
 
 ## Verify
 

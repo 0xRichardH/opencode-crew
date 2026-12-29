@@ -35,12 +35,13 @@ export type RawRow = {
   agent: string | null
   outcome: string | null
   forms: number | null
+  permissions?: number | null
   active: boolean
   updated: number
   children: RawRow[] | null
 }
-type BoardOutput = { ok: boolean; roots: Row[]; error: string | null }
-type Board = { roots: Row[] }
+type Board = { roots: Row[]; olderCount: number }
+type BoardOutput = Board & { ok: boolean; error: string | null }
 type ModelSave = {
   lead: string | null
   coordinator: string | null
@@ -249,10 +250,10 @@ export function validSessionId(id: string): boolean {
   return invokeBool(wasm.crew_valid_session_id, encoder.encode(id))
 }
 
-export function board(roots: RawRow[]): Board {
-  const result = callJson<BoardOutput>(wasm.crew_board, { roots })
+export function board(roots: RawRow[], includeOlder = false): Board {
+  const result = callJson<BoardOutput>(wasm.crew_board, { roots, includeOlder })
   if (!result.ok) console.warn('Crew board decode failed', result.error)
-  return { roots: result.roots }
+  return { roots: result.roots, olderCount: result.olderCount }
 }
 
 export function dispatchHook(input: HookInput): HookOutput {

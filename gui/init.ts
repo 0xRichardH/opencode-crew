@@ -5,8 +5,9 @@ import { loadPermissions, sortRoots, totalPending, type Row } from './row'
 import { LEAD_AGENTS, openCrewPanel } from './panel'
 
 type Activity = Record<string, unknown>
-type Board = { roots: Row[] }
-type Snapshot = { roots: Row[]; active: Activity | null }
+type BoardInput = { sessionID: string; includeOlder?: boolean }
+type Board = { roots: Row[]; olderCount?: number }
+type Snapshot = { roots: Row[]; active: Activity | null; olderCount: number; includeOlder: boolean }
 
 export default plugin.defineWindow((ctx) => {
   const layout = ctx.GetService('Layout')
@@ -16,6 +17,7 @@ export default plugin.defineWindow((ctx) => {
   const store = ctx.GetService('Store')
   const changed = ctx.CreateSignal<[]>()
   const collapsedBySession = new Map<string, Set<string>>()
+  const expandedBySession = new Set<string>()
   const dismissed = store.SessionValue<boolean>('panel-dismissed', false)
   let current = ''
   let snapshot: Snapshot | undefined
@@ -43,6 +45,13 @@ export default plugin.defineWindow((ctx) => {
     changed.Fire()
   }
 
+  function toggleOlder(sessionId: string) {
+    if (sessionId !== current || inFlight === generation) return
+    if (expandedBySession.has(sessionId)) expandedBySession.delete(sessionId)
+    else expandedBySession.add(sessionId)
+    return refresh()
+  }
+
   async function refresh() {
     const session = sessions.Routed()
     if (!session || session.id !== current) return
@@ -52,15 +61,18 @@ export default plugin.defineWindow((ctx) => {
     }
     const targetId = current
     const runGen = generation
+    const includeOlder = expandedBySession.has(targetId)
+    const input: BoardInput = includeOlder ? { sessionID: targetId, includeOlder } : { sessionID: targetId }
     inFlight = runGen
     pendingRefresh = false
     changed.Fire()
     const options = { directory: session.directory, server: session.serverId, timeout: 10 }
     try {
-      const board = await server.RpcAsync<{ output: Board }>('crew', 'board', { sessionID: targetId }, options)
+      const board = await server.RpcAsync<{ output: Board }, BoardInput>('crew', 'board', input, options)
       if (!board.ok || !board.json?.output?.roots) throw new Error(`Crew board unavailable (${board.status})`)
       if (runGen !== generation || targetId !== current) return
-      const loaded = await loadPermissions(board.json.output.roots, async (path) => {
+      const { roots, olderCount } = board.json.output
+      const loaded = await loadPermissions(roots, async (path) => {
         const result = await server.RequestAsync<{ data: unknown[] }>('GET', path, undefined, options)
         return result.ok ? result.json?.data : null
       })
@@ -75,6 +87,8 @@ export default plugin.defineWindow((ctx) => {
       snapshot = {
         roots: sortRoots(loaded, active),
         active,
+        olderCount: olderCount ?? 0,
+        includeOlder,
       }
       failed = false
     } catch (error) {
@@ -148,6 +162,8 @@ export default plugin.defineWindow((ctx) => {
     'session.created',
     'session.execution.',
     'session.idle',
+    'session.archived',
+    'session.unarchived',
     'session.deleted',
     'session.renamed',
     'session.moved',
@@ -202,7 +218,10 @@ export default plugin.defineWindow((ctx) => {
         return ui.text('Open a thread to see its assignments.', { pad: 16 })
       const open = (sessionId: string) => tabs.Open({ sessionId, server: session.serverId })
       const data = current === session.id ? snapshot : undefined
-      const count = data?.roots.length
+      const olderCount = data?.olderCount ?? 0
+      const count = data ? data.roots.length + olderCount : undefined
+      const includeOlder = data?.includeOlder ?? expandedBySession.has(session.id)
+      const olderLabel = includeOlder ? 'Hide older' : olderCount > 0 ? `Show ${olderCount} older` : undefined
       const pending = totalPending(data?.roots ?? [])
       const refreshing = inFlight !== undefined && current === session.id
       const message = failed
@@ -245,6 +264,16 @@ export default plugin.defineWindow((ctx) => {
             : [ui.text(message, { pad: 12, color: failed ? 'status-danger' : 'text-weak', wrap: true })],
         ),
         ui.box({ h: 1, fill: 'border-weak' }),
+        olderLabel &&
+          ui.row({ px: 8, pt: 4 }, [
+            ui.button({
+              text: olderLabel,
+              variant: 'ghost',
+              size: 'small',
+              disabled: refreshing,
+              onPress: () => toggleOlder(session.id),
+            }),
+          ]),
         ui.text('Run status only. Open a session to review requests.', {
           px: 14,
           py: 10,

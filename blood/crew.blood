@@ -90,6 +90,7 @@ pub struct RawNode {
     agent: Option<str>
     outcome: Option<str>
     forms: Option<u64>
+    permissions: Option<u64>
     active: bool
     updated: u64
     children: Option<Vec<RawNode>>
@@ -110,11 +111,13 @@ pub struct Row {
 
 @derive(std.Json)
 pub struct BoardInput {
+    includeOlder: bool
     roots: Vec<RawNode>
 }
 
 @derive(std.Json)
 pub struct BoardOutput {
+    olderCount: u64
     ok: bool
     roots: Vec<Row>
     error: Option<str>
@@ -409,6 +412,9 @@ priv fn dispatch_prefix(input: DispatchPrefixInput) -> str {
 
 priv fn node_has_pending(node: RawNode) -> bool {
     if !node.available { return false }
+    if node.permissions is .Some(count) {
+        if count > 0 { return true }
+    }
     if node.forms is .Some(count) {
         if count > 0 { return true }
     }
@@ -456,14 +462,15 @@ priv fn str_lt(a: str, b: str) -> bool {
 }
 
 priv fn node_comes_before(a: RawNode, b: RawNode) -> bool {
+    if a.available != b.available { return a.available }
     let ap = node_has_pending(a)
     let bp = node_has_pending(b)
     if ap != bp { return ap }
     let aa = node_is_active(a)
     let ba = node_is_active(b)
     if aa != ba { return aa }
-    let au = node_latest_updated(a)
-    let bu = node_latest_updated(b)
+    let au = if ap || aa { node_latest_updated(a) } else { a.updated }
+    let bu = if bp || ba { node_latest_updated(b) } else { b.updated }
     if au != bu { return au > bu }
     str_lt(a.id, b.id)
 }
@@ -520,7 +527,7 @@ priv fn normalize_row(node: RawNode) -> Row {
             .None => .None,
         }
         forms: node.forms
-        permissions: .None
+        permissions: node.permissions
         updated: node.updated
         children
     }
@@ -529,8 +536,16 @@ priv fn normalize_row(node: RawNode) -> Row {
 priv fn board(input: BoardInput) -> BoardOutput {
     let ordered = sort_nodes(input.roots)
     let roots: Vec<Row> = []
-    for node in ordered { roots.push(normalize_row(node)) }
-    BoardOutput { ok: true, roots, error: .None }
+    let inactive: u64 = 0
+    for node in ordered {
+        if !input.includeOlder && !node_has_pending(node) && !node_is_active(node) {
+            inactive += 1
+            if inactive > 8 { continue }
+        }
+        roots.push(normalize_row(node))
+    }
+    let olderCount = input.roots.len() - roots.len()
+    BoardOutput { ok: true, roots, olderCount, error: .None }
 }
 
 priv fn write_out(mut out: [u8], text: str) -> u64 {
@@ -609,6 +624,7 @@ pub fn crew_board(input: [u8], mut out: [u8]) -> u64 {
     } catch {
         std.json.Bad { .. } => BoardOutput {
             ok: false
+            olderCount: 0
             roots: []
             error: .Some("Failed to decode board input")
         }

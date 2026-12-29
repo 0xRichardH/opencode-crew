@@ -51,14 +51,15 @@ export function latestUpdated(row: Row): number {
 
 export function sortRoots(roots: Row[], active: Record<string, unknown> | null): Row[] {
   return [...roots].sort((a, b) => {
+    if (!!a.directory !== !!b.directory) return a.directory ? -1 : 1
     const ap = countPending(a).total > 0
     const bp = countPending(b).total > 0
     if (ap !== bp) return ap ? -1 : 1
     const aa = isSubtreeActive(a, active)
     const ba = isSubtreeActive(b, active)
     if (aa !== ba) return aa ? -1 : 1
-    const au = latestUpdated(a)
-    const bu = latestUpdated(b)
+    const au = ap || aa ? latestUpdated(a) : a.updated
+    const bu = bp || ba ? latestUpdated(b) : b.updated
     if (au !== bu) return bu - au
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0
   })

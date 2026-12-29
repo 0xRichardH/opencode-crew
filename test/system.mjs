@@ -1,5 +1,7 @@
 import { loadPermissions } from '../gui/row.ts'
+import { olderChecks } from './older.mjs'
 import { pendingChecks } from './pending.mjs'
+import { fetchChecks } from './fetch.mjs'
 import { panelChecks } from './panel.mjs'
 import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
@@ -25,7 +27,12 @@ const model = createServer(async (req, res) => {
   for await (const part of req) body += part
   const input = JSON.parse(body)
   const marker = [...pending.keys()].find((key) => JSON.stringify(input.messages).includes(key))
-  const queued = pending.get(marker)
+  let queued = pending.get(marker)
+  if (typeof queued === 'function') {
+    pending.delete(marker)
+    await queued()
+    queued = undefined
+  }
   const tool = Array.isArray(queued) ? queued[0] : queued
   let delta = { role: 'assistant', content: 'Local test response.' }
   if (JSON.stringify(input.messages).includes('## Objective'))
@@ -169,6 +176,7 @@ const board = async (sessionID) =>
 const timeout = setTimeout(() => server?.kill('SIGKILL'), 90000)
 try {
   panelChecks()
+  await fetchChecks()
   mkdirSync(bin, { recursive: true })
   writeFileSync(
     join(bin, 'opencode'),
@@ -239,7 +247,7 @@ try {
   }
   const settings = async () => (await api('agent')).filter((a) => a.id.startsWith('crew-'))
   const remoteLead = async () => (await api('agent', undefined, other)).find((a) => a.id === 'crew-lead')
-  assert.deepEqual((await eventually(remoteLead)).model, role('crew-lead').model)
+  assert.deepEqual(await eventually(async () => (await remoteLead())?.model), role('crew-lead').model)
   const promptID = await create('Configure Crew prompt', 'reference')
   await api(`session/${promptID}/command`, { name: 'setup-crew', text: 'fixture' })
   await wait(promptID)
@@ -642,6 +650,9 @@ try {
   assert.equal(fallbackSession.agent, 'crew-lead')
   assert.equal(fallbackSession.outcome, 'succeeded')
   console.log('Verified graceful fallback when default lead model is not enabled')
+
+  await olderChecks({ api, create, dispatch, home, other, pending, wait, eventually })
+  console.log('Verified older assignment limits and live activity, form, and permission changes')
 } finally {
   clearTimeout(timeout)
   await stop()
