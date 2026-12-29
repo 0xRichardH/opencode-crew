@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { openCrewPanel } from '../gui/panel.ts'
 import { countPending, rowStatus, sortRoots, totalPending } from '../gui/row.ts'
 import { isPstackPackage } from '../models.ts'
-import { catalog, dispatchKey, dispatchPrefix, readChoices } from '../wasm.ts'
+import { board, catalog, dispatchKey, dispatchPrefix, readChoices } from '../wasm.ts'
 
 function makeRow(overrides = {}) {
   return {
@@ -50,6 +50,15 @@ export function panelChecks() {
     open({ id: 'open', agent: 'crew-lead' }, state)
   open(undefined)
   assert.deepEqual(opened, [])
+
+  const children = Array.from({ length: 256 }, (_, i) =>
+    makeRow({ id: `ses_worker_${i}`, title: `Worker ${i} ${'x'.repeat(128)}`, permissions: null }),
+  )
+  const root = makeRow({ permissions: null, children })
+  const rawRow = ({ permissions, ...row }) => ({ ...row, available: true, active: false })
+  const raw = { ...rawRow(root), children: children.map(rawRow) }
+  assert.ok(Buffer.byteLength(JSON.stringify(root)) > 64 * 1024)
+  for (let i = 0; i < 10; i++) assert.deepEqual(board([raw]).roots, [root])
 
   const blockedChild = makeRow({ id: 'ses_worker', forms: 1, permissions: 1, updated: 50 })
   const parent = makeRow({

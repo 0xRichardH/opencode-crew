@@ -123,7 +123,6 @@ function loadWasm(): Exports {
 const wasm = loadWasm()
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
-const u64Max = 18446744073709551615n
 
 function alloc(size: number) {
   const ptr = wasm.blood_alloc(size, 16) >>> 0
@@ -143,21 +142,17 @@ function readOutput(ptr: number, written: bigint) {
 }
 
 function readWithGrowth(call: (outPtr: number, outLen: number) => bigint): string {
-  let cap = 65536
-  for (;;) {
+  for (let cap = 65536; cap <= 64 * 1024 * 1024; cap *= 2) {
     const out = alloc(cap)
     try {
       const written = call(out, cap)
-      if (written === u64Max) {
-        cap *= 2
-        if (cap > 64 * 1024 * 1024) throw new Error('Crew WASM output too large')
-        continue
-      }
+      if (written === -1n) continue
       return readOutput(out, written)
     } finally {
       wasm.blood_free(out, cap)
     }
   }
+  throw new Error('Crew WASM output too large')
 }
 
 function invoke(fn: JsonCall, bytes: Uint8Array): string {
