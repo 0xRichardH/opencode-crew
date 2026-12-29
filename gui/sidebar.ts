@@ -7,7 +7,7 @@ type Route = { server: string; directory: string; archived: boolean; after?: str
 type Item = { sessionID: string; project: Project; available: boolean }
 type Page = { items: Item[]; next?: string }
 type Board = { roots: Row[]; project: Project; handoffs: Record<string, Handoff> }
-type Summary = Item & { counts?: string; warning?: string }
+type Summary = Item & { counts?: Record<ReturnType<typeof group>, number>; warning?: string }
 
 export function registerSidebar(ctx: WindowContext) {
   const server = ctx.GetService('Server')
@@ -43,7 +43,7 @@ export function registerSidebar(ctx: WindowContext) {
       }
       return {
         ...item,
-        counts: `Needs you ${counts['Needs you']} · Working ${counts.Working} · Review ${counts['Ready for review']} · Unknown ${counts.Unknown}`,
+        counts,
         warning: [incomplete && 'Requests unknown', !active && 'Activity unknown'].filter(Boolean).join(' · '),
       }
     } catch {
@@ -162,8 +162,18 @@ export function registerSidebar(ctx: WindowContext) {
         ...(items ?? []).map((item) => ui.col({ key: item.sessionID, gap: 2, w: 'full' }, [
           ui.col({ role: 'button', label: item.project.title, radius: 5, hover: 'surface-hover', pad: 4,
             onPress: item.available ? () => open(target, item) : undefined }, [
-            ui.text(item.project.title, { truncate: true, size: 13, weight: 'medium', help: item.sessionID }),
-            item.counts && ui.text(item.counts, { size: 11, wrap: true, color: 'text-weak' }),
+            ui.row({ w: 'full', gap: 4, align: 'center' }, [
+              ui.text(item.project.title, { grow: 1, minW: 0, truncate: true, size: 13, weight: 'medium', help: item.sessionID }),
+              !!item.counts?.Working && ui.badge({
+                text: `Working ${item.counts.Working}`, icon: 'status-active', variant: 'accent',
+              }),
+            ]),
+            item.counts && ui.text([
+              `Needs you ${item.counts['Needs you']}`,
+              ...(item.counts.Working ? [] : ['Working 0']),
+              `Review ${item.counts['Ready for review']}`,
+              `Unknown ${item.counts.Unknown}`,
+            ].join(' · '), { size: 11, wrap: true, color: 'text-weak' }),
             (!item.available || item.warning) && ui.text(item.warning || 'Unavailable', { size: 11, wrap: true, color: 'status-warning' }),
           ]),
           target.archived && item.available && ui.button({ text: 'Unarchive', variant: 'ghost', size: 'small', onPress: () => unarchive(target, item) }),

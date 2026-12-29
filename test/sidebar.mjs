@@ -17,13 +17,14 @@ export async function sidebarChecks() {
   const blocked = Promise.withResolvers()
   let slot
   let missing = false
+  let working = false
   const signal = { Connect() {}, Fire() {}, Version() {} }
   const server = {
     Connected: signal,
     OnEvent: () => signal,
     async RequestAsync(method, path, body, options) {
       assert.equal(method, 'GET')
-      if (path === '/api/session/active') return { ok: true, json: { data: {} } }
+      if (path === '/api/session/active') return { ok: true, json: { data: working ? { ses_worker: {} } : {} } }
       if (path.endsWith('/permission')) {
         assert.equal(options.directory, '/worker')
         return { ok: false }
@@ -36,6 +37,10 @@ export async function sidebarChecks() {
       if (method === 'board') {
         assert.equal(input.includeOlder, true)
         const roots = [{ id: 'ses_owner', directory: '/worker', forms: 1, permissions: null, children: [] }]
+        if (working) roots.push({
+          id: 'ses_running', directory: '/worker', forms: 0, permissions: 0,
+          children: [{ id: 'ses_worker', directory: '/worker', forms: 0, permissions: 0, children: [] }],
+        })
         return { ok: true, json: { output: { project, roots, handoffs: {} } } }
       }
       assert.equal(method, 'projects')
@@ -75,11 +80,18 @@ export async function sidebarChecks() {
     assert.match(view, /requests unknown/i)
     const entry = () => current().children.find((node) => node?.props?.key === 'ses_beta').children[0].props
     const page = (label) => current().children.at(-1).children.find((node) => node?.props?.text === label).props.onPress()
+    assert.doesNotMatch(view, /status-active/)
+    working = true
     page('Next page')
     await tasks.shift()()
     assert.match(JSON.stringify(current()), /No projects/)
     page('First page')
     await tasks.shift()()
+    const busy = JSON.stringify(current())
+    assert.match(busy, /status-active/)
+    assert.match(busy, /Working 1/)
+    assert.match(busy, /Needs you 1/)
+    assert.match(busy, /requests unknown/i)
     await entry().onPress()
     assert.deepEqual(opened, [{ server: 'two', sessionId: 'ses_beta' }])
     missing = true
