@@ -94,6 +94,7 @@ pub struct RawNode {
     active: bool
     updated: u64
     children: Option<Vec<RawNode>>
+    childrenIncomplete: Option<bool>
 }
 
 @derive(std.Json)
@@ -107,6 +108,8 @@ pub struct Row {
     permissions: Option<u64>
     updated: u64
     children: Option<Vec<Row>>
+    @std.Json(omit_empty)
+    childrenIncomplete: Option<bool>
 }
 
 @derive(std.Json)
@@ -502,6 +505,7 @@ priv fn normalize_row(node: RawNode) -> Row {
             permissions: .None
             updated: 0
             children: .None
+            childrenIncomplete: .None
         }
     }
     let children: Option<Vec<Row>> = if node.children is .Some(items) {
@@ -530,6 +534,7 @@ priv fn normalize_row(node: RawNode) -> Row {
         permissions: node.permissions
         updated: node.updated
         children
+        childrenIncomplete: node.childrenIncomplete
     }
 }
 

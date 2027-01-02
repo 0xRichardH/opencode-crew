@@ -39,6 +39,7 @@ export type RawRow = {
   active: boolean
   updated: number
   children: RawRow[] | null
+  childrenIncomplete?: boolean
 }
 type Board = { roots: Row[]; olderCount: number }
 type BoardOutput = Board & { ok: boolean; error: string | null }
@@ -252,7 +253,7 @@ export function validSessionId(id: string): boolean {
 
 export function board(roots: RawRow[], includeOlder = false): Board {
   const result = callJson<BoardOutput>(wasm.crew_board, { roots, includeOlder })
-  if (!result.ok) console.warn('Crew board decode failed', result.error)
+  if (!result.ok) throw new Error(`Crew board decode failed: ${result.error}`)
   return { roots: result.roots, olderCount: result.olderCount }
 }
 

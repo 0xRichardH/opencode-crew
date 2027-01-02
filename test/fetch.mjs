@@ -8,7 +8,7 @@ export async function fetchChecks() {
     fetched.add(sessionID)
     return []
   }
-  const info = (id, updated) => ({ id, location: { directory: '/test' }, time: { updated } })
+  const info = (id, updated) => ({ id, agent: id === 'ses_lead' ? 'crew-lead' : 'crew-coordinator', location: { directory: '/test' }, time: { updated } })
   const event = Promise.withResolvers()
   const received = Promise.withResolvers()
   const started = Promise.withResolvers()
@@ -16,10 +16,12 @@ export async function fetchChecks() {
   let pause = false
   let board
   const noop = () => {}
+  const records = new Map([['schemaVersion', 2]])
   const ctx = {
     storage: {
-      get: noop,
-      scan: () => ({ entries: owners.map((value) => ({ value })) }),
+      get: (key) => records.get(key),
+      set: (key, value) => records.set(key, value),
+      scan: ({ prefix }) => ({ entries: prefix.startsWith('dispatch/') ? owners.map((value) => ({ key: prefix + value, value })) : [] }),
     },
     session: {
       get: async ({ sessionID }) => info(sessionID, owners.indexOf(sessionID)),
@@ -70,6 +72,27 @@ export async function fetchChecks() {
     const updated = await board(input)
     assert.equal(updated.roots[0].id, owners[0])
     assert.equal(updated.roots[0].children[0].forms, 1)
+    const complete = () => board({ ...input, includeOlder: true })
+    const first = async () => (await complete()).roots.find((root) => root.id === owners[0])
+    ctx.session.form.list = async () => { throw new Error('Forms unavailable') }
+    assert.equal((await first()).forms, null)
+    ctx.session.form.list = count
+    ctx.permission.list = async () => { throw new Error('Permissions unavailable') }
+    assert.equal((await first()).permissions, null)
+    ctx.permission.list = count
+    ctx.session.list = async () => { throw new Error('Workers unavailable') }
+    assert.equal((await first()).children, null)
+    ctx.session.list = async ({ parentID }) => ({ data: [info(parentID, 0)] })
+    assert.equal((await first()).children, null)
+    ctx.session.list = async ({ parentID, cursor }) => {
+      if (cursor) throw new Error('Next page unavailable')
+      return owners.includes(parentID) ? { data: [info(parentID + '_kept', 0)], cursor: { next: 'next' } } : { data: [] }
+    }
+    const partial = await first()
+    assert.equal(partial.childrenIncomplete, true)
+    assert.equal(partial.children[0].id, owners[0] + '_kept')
+    ctx.session.list = async () => ({ data: [] })
+    assert.deepEqual((await first()).children, [])
   } finally {
     cleanup()
   }
